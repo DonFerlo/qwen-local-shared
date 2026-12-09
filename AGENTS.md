@@ -1,5 +1,9 @@
 # Setup instructions for AI agents
 
+On Windows, run `powershell -ExecutionPolicy Bypass -File .\windows\install.ps1` from this checkout.
+Wait for both model hashes and the installer's READY message. Open **Qwen Local** from Start.
+The steps below apply to macOS.
+
 You are setting up **Qwen Local** on the user's Mac: a native macOS chat app that runs the
 abliterated Qwen4-35B-A3B model fully offline. Follow the steps **in order**. Do not skip the
 checks. Do not improvise different flags, models or paths; everything below was tuned and

@@ -1,0 +1,290 @@
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shlex
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import win32job
+import psutil
+from PySide6.QtCore import QObject, Signal
+
+from project import SCHEMA
+
+
+HERE = Path(__file__).resolve().parent
+MODELS = HERE.parent / "models" / "UD-IQ2_XS"
+SERVER = HERE / "runtime" / "llama-server.exe"
+DATA = Path(os.environ["LOCALAPPDATA"]) / "QwenLocal"
+DATA.mkdir(exist_ok=True, parents=True)
+EFFORT = {"off": "Instant", "low": "Think a little", "high": "Think", "xhigh": "Think hard"}
+DEFAULTS = dict(prompt="You are a helpful, direct assistant running locally on the user's PC. "
+                "Answer the question that was asked, completely and honestly. "
+                "Use Markdown for formatting and fenced code blocks for code.",
+                effort="low", context=16384, threads=6, mtp=False, focus="Off", apps="",
+                focus_all=True, excluded="Code.exe\nCodex.exe\nTaskmgr.exe", auto_approve=False,
+                reserve=1024, extra="", directory=str(MODELS))
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read(path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def verified_model(directory):
+    files = []
+    stamp = []
+    for line in (MODELS / "SHA256SUMS.txt").read_text().splitlines():
+        digest, filename = line.split()
+        path = Path(directory) / filename
+        if not path.is_file():
+            raise RuntimeError(f"Missing {filename}. Run windows/download-model.ps1.")
+        st = path.stat()
+        stamp.append([str(path.resolve()), st.st_size, st.st_mtime_ns, digest])
+        files.append((path, digest))
+    cache = DATA / "verified-model.json"
+    if read(cache, []) != stamp:
+        for path, digest in files:
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError(f"Model checksum mismatch in {path.name}.")
+        save(cache, stamp)
+    return files[0][0]
+
+
+class Engine(QObject):
+    status = Signal(str, str)
+
+    def __init__(self):
+        super().__init__()
+        self.proc = None
+        self.lock = threading.Lock()
+        self.epoch = 0
+        self.port = 0
+        self.key = secrets.token_urlsafe(32)
+        # Windows releases the model even if the desktop app crashes.
+        self.job = win32job.CreateJobObject(None, "QwenLocal-" + uuid.uuid4().hex)
+        info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, info)
+
+    def stop(self):
+        with self.lock:
+            self.epoch += 1
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                self.proc.wait(timeout=10)
+            self.proc = None
+
+    def start(self, settings):
+        self.stop()
+        token = self.epoch
+        self.status.emit("loading", "Checking model files…")
+        threading.Thread(target=self._serve, args=(token, settings.copy()), daemon=True).start()
+
+    def _serve(self, token, settings):
+        try:
+            model = verified_model(settings["directory"])
+            with self.lock:
+                if token != self.epoch:
+                    return
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1", 0))
+                    self.port = sock.getsockname()[1]
+                args = [str(SERVER), "-m", str(model), "--port", str(self.port),
+                        "-a", "local", "-c", str(settings["context"]), "-t", str(settings["threads"]),
+                        "--parallel", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
+                        "--fit", "on", "--fit-target", str(settings["reserve"]), "--lazy-mode", "on"]
+                if settings["mtp"]:
+                    args += ["--spec-type", "draft-mtp"]
+                args += shlex.split(settings["extra"])
+                args += ["--offline", "--no-ui", "--host", "127.0.0.1"]
+                with (DATA / "server.log").open("w", encoding="utf-8") as log:
+                    self.proc = process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+                        env={**os.environ, "LLAMA_API_KEY": self.key, "LLAMA_LOG_COLORS":"off"},
+                        creationflags=subprocess.CREATE_NO_WINDOW)
+                try:
+                    win32job.AssignProcessToJobObject(self.job, int(process._handle))
+                except Exception:
+                    process.terminate()
+                    raise
+                self.status.emit("loading", "Loading Qwen4 35B…")
+            ready = False
+            deadline = time.monotonic() + 600
+            low_memory_since = None
+            while process.poll() is None and token == self.epoch:
+                # Exclude reclaimable file cache. A brief dip during model loading is normal.
+                if psutil.virtual_memory().available < 512 * 1024**2:
+                    low_memory_since = low_memory_since or time.monotonic()
+                    if time.monotonic() - low_memory_since >= 5:
+                        process.terminate()
+                        process.wait()
+                        raise RuntimeError("The engine stopped because Windows is low on available RAM. "
+                                           "Close a memory-heavy app or reduce the context length, then retry.")
+                else:
+                    low_memory_since = None
+                if not ready:
+                    ready = self.healthy()
+                    if ready:
+                        self.status.emit("ready", "Qwen4 35B · ready")
+                    elif time.monotonic() > deadline:
+                        process.terminate()
+                        process.wait()
+                        raise RuntimeError("The engine did not finish loading. See Settings → Model → Show engine log.")
+                time.sleep(.5)
+            if token == self.epoch:
+                raise RuntimeError("The engine stopped. Open Settings → Model → Engine log for details.")
+        except Exception as exc:
+            if token == self.epoch:
+                self.status.emit("failed", str(exc))
+
+    def healthy(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
+        try:
+            headers = {"Authorization": "Bearer " + self.key}
+            conn.request("GET", "/health", headers=headers)
+            reply = conn.getresponse()
+            if reply.status != 200:
+                return False
+            reply.read()
+            conn.request("GET", "/v1/models", headers=headers)
+            reply = conn.getresponse()
+            return reply.status == 200 and any(m["id"] == "local" for m in json.load(reply)["data"])
+        except (OSError, ValueError, KeyError, http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
+
+
+def request_body(chat, settings):
+    prompt = settings["prompt"]
+    if chat["folder"]:
+        prompt += ("\nThe user connected the project folder " + Path(chat["folder"]).name +
+                   ". Use the project tools to inspect relevant files before answering. "
+                   "Paths are relative. Prefer edit_file for small changes.")
+    turns = []
+    for m in chat["messages"]:
+        if m.get("error"):
+            continue
+        msg = {k: m[k] for k in ("role", "content", "tool_calls", "tool_call_id") if k in m}
+        if msg["role"] == "user":
+            turns.append([])
+            files = [f"[File: {a['name']}]\n{a['content']}\n[End file]" for a in m.get("files", [])]
+            msg["content"] = "\n\n".join([*files, msg["content"]])
+        if turns:
+            turns[-1].append(msg)
+    budget = max(2048, int((settings["context"] - 2048) * 3.2) - len(prompt))
+    while len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False)) > budget:
+        turns.pop(0)
+    messages = [m for turn in turns for m in turn]
+    if messages and len(messages[0]["content"]) > budget:
+        value = messages[0]["content"]
+        messages[0]["content"] = value[:budget*3//4] + "\n[truncated]\n" + value[-budget//4:]
+    thinking = chat["effort"] != "off"
+    body = dict(model="local", stream=True, stream_options={"include_usage": True}, return_progress=True,
+                messages=[{"role": "system", "content": prompt}, *messages],
+                chat_template_kwargs={"enable_thinking": thinking, "reasoning_effort": chat["effort"],
+                                      "preserve_thinking": False}, top_k=20, min_p=0, repeat_penalty=1,
+                temperature=1.0 if thinking else .7, top_p=.95 if thinking else .8,
+                presence_penalty=0 if thinking else 1.5)
+    if chat["folder"]:
+        body["tools"] = SCHEMA
+    return body
+
+
+def xml_calls(text):
+    """Some templates leave Qwen's XML calls in the visible completion."""
+    calls = []
+    def convert(match):
+        body = match[1]
+        fn = re.search(r"<function=([^>\n]+)>", body)
+        if not fn or fn[1] not in {tool["function"]["name"] for tool in SCHEMA}:
+            return match[0]
+        args = dict(re.findall(r"<parameter=([^>\n]+)>\n?(.*?)\n?</parameter>", body, re.S))
+        calls.append({"id":uuid.uuid4().hex, "type":"function",
+                      "function":{"name":fn[1], "arguments":json.dumps(args)}})
+        return ""
+    cleaned = re.sub(r"<tool_call>(.*?)</tool_call>", convert, text, flags=re.S)
+    return cleaned.strip(), calls
+
+
+class Stream(QObject):
+    delta = Signal(object)
+    finished = Signal(object, str)
+
+    def __init__(self, engine, body):
+        super().__init__()
+        self.conn = http.client.HTTPConnection("127.0.0.1", engine.port, timeout=3600)
+        self.key, self.body = engine.key, body
+        self.cancelled = threading.Event()
+
+    def stop(self):
+        self.cancelled.set()
+        if self.conn.sock:
+            try:
+                self.conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def run(self):
+        calls = {}
+        error = ""
+        try:
+            if self.cancelled.is_set():
+                return
+            self.conn.request("POST", "/v1/chat/completions", json.dumps(self.body).encode(),
+                {"Content-Type": "application/json", "Authorization": "Bearer " + self.key})
+            reply = self.conn.getresponse()
+            if reply.status != 200:
+                raise RuntimeError(reply.read().decode(errors="replace")[:1200])
+            completed = False
+            for line in reply:
+                if self.cancelled.is_set():
+                    break
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    completed = True
+                    break
+                event = json.loads(data)
+                if "error" in event:
+                    raise RuntimeError(str(event["error"]))
+                choice = next(iter(event.get("choices", [])), {})
+                delta = choice.get("delta", {})
+                for d in delta.get("tool_calls", []):
+                    call = calls.setdefault(d["index"], {"id": "", "type": "function",
+                                                "function": {"name": "", "arguments": ""}})
+                    if d.get("id"):
+                        call["id"] = d["id"]
+                    for field in ("name", "arguments"):
+                        call["function"][field] += d.get("function", {}).get(field) or ""
+                self.delta.emit({"content": delta.get("content") or "", "thought": delta.get("reasoning_content") or "",
+                                 "progress": event.get("prompt_progress"), "timings": event.get("timings")})
+            if not completed and not self.cancelled.is_set():
+                raise RuntimeError("The connection ended before the answer finished.")
+        except Exception as exc:
+            error = str(exc)
+        finally:
+            self.conn.close()
+            result = [calls[i] for i in sorted(calls)]
+            for c in result:
+                c["id"] = c["id"] or uuid.uuid4().hex
+            self.finished.emit(result, "stopped" if self.cancelled.is_set() else error)

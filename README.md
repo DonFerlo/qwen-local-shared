@@ -1,13 +1,14 @@
 # Qwen Local
 
-A clean, native macOS chat app that runs **Qwen4-35B-A3B (abliterated)** fully offline on an
-Apple Silicon Mac with **16 GB RAM**, tuned to actually be usable on that machine.
+A local desktop chat app for macOS and Windows that runs **Qwen4-35B-A3B (abliterated)**
+fully offline. The SwiftUI version is tuned for Apple Silicon Macs with **16 GB RAM**.
+The Windows port uses Qt and the Vulkan backend of llama.cpp.
 
 - ChatGPT/Claude-style chat with streaming, Markdown, code blocks, chat history
 - **+** menu: attach files (text, code, PDF, Word, RTF, HTML) or **connect a folder** so the model can
   list, read, search, write and edit files in it (writes ask for approval)
 - Thinking levels: Instant / Think a little / Think / Think hard
-- **Focus mode:** while the app is open, every other app is *paused, not quit* (e.g. Netflix in Brave
+- **macOS focus mode:** while the app is open, every other app is *paused, not quit* (e.g. Netflix in Brave
   just freezes), and their memory is pushed out of RAM so the model gets everything. Quitting the app
   resumes them and shuts the model down; a watchdog does the same if the app crashes.
 
@@ -15,6 +16,27 @@ Apple Silicon Mac with **16 GB RAM**, tuned to actually be usable on that machin
 > step-by-step instructions.
 
 ## Quick start
+
+### Windows
+
+The Windows desktop port uses the same two SC117 model files and the same four thinking levels.
+It includes streaming chat, Markdown, local history, attachments, and connected-folder tools with
+write approvals. The Vulkan build of llama.cpp shares the model between the graphics card and RAM.
+Focus mode is opt-in. Select the desktop apps to pause in Settings → Focus.
+
+On 64-bit Windows with Python 3.13 and about 26 GB of free space, open PowerShell in the
+checkout containing this Windows port and run:
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
+~~~
+
+The installer resumes interrupted downloads, verifies the repo's SHA-256 checksums, and creates
+**Qwen Local** shortcuts on the desktop and in Start. Open either shortcut and wait for the
+green ready indicator. Chats and the engine log are in %LOCALAPPDATA%\QwenLocal.
+Press Ctrl+N for a new chat, Ctrl+, for settings, and Shift+Enter for a new line.
+
+### macOS
 
 ```bash
 git clone https://github.com/DonFerlo/qwen-local.git ~/qwenlocal          # must be this path

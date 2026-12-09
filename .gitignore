@@ -1,5 +1,8 @@
 # Model weights are downloaded separately (scripts/download-model.sh)
 models/**/*.gguf
+models/**/*.gguf.partial
+windows/runtime/
+windows/__pycache__/
 models/**/*.aria2
 models/download.log
 models/.metadata_never_index
