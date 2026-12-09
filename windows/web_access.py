@@ -11,6 +11,8 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 import truststore
 
+from project import tool
+
 
 MAX_BYTES = 2_500_000
 PAGE_CHARS = 30_000
@@ -155,23 +157,39 @@ def search(query, cancelled):
     return results
 
 
-def retrieve(text, cancelled):
-    urls = supplied_links(text)
-    if not urls:
-        query = text.strip()
-        if not 1 <= len(query) <= 1000:
-            raise ValueError("Enter a search query of up to 1,000 characters or paste a link.")
-        return search(query, cancelled)
-    if len(urls) > 5:
-        raise ValueError("Send up to five links per message.")
+def read_links(text, cancelled):
+    """Read up to five links pasted in a message. An unreadable page becomes a note for the model."""
     results = []
-    for url in urls:
+    for url in supplied_links(text)[:5]:
         if cancelled.is_set():
             raise InterruptedError("Stopped")
         try:
             results.append(read_page(url, cancelled))
         except (ValueError, OSError, http.client.HTTPException) as exc:
             results.append({"kind":"Unread page", "url":url, "title":urlsplit(url).hostname or "Page", "text":str(exc)})
-    if all(r["kind"] == "Unread page" for r in results):
-        raise ValueError("\n".join(f"{r['title']}: {r['text']}" for r in results))
     return results
+
+
+SCHEMA = [
+    tool("web_search", "Search the web. Returns titles, URLs and short snippets of the top results.", ["query"],
+         query="string"),
+    tool("read_page", "Read the text of a public web page, such as a search result whose snippet is not enough.",
+         ["url"], url="string"),
+]
+NAMES = {t["function"]["name"] for t in SCHEMA}
+
+
+def run_web_tool(name, args, cancelled, limit):
+    if name == "web_search":
+        query = str(args.get("query", "")).strip()
+        if not 1 <= len(query) <= 1000:
+            raise ValueError("Give a search query of up to 1,000 characters.")
+        results = search(query, cancelled)
+        return "\n\n".join(f"{i}. {r['title']}\nURL: {r['url']}\n{r['text']}" for i, r in enumerate(results, 1))
+    if name == "read_page":
+        url = str(args.get("url", "")).strip()
+        if "://" not in url:
+            url = "https://" + url
+        page = read_page(url, cancelled)
+        return f"{page['title']}\nURL: {page['url']}\n\n{page['text'][:limit]}"
+    raise ValueError(f"Unknown tool {name}")

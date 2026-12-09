@@ -156,6 +156,9 @@ class Settings(QDialog):
             self.effort.addItem(value, key)
         self.effort.setCurrentIndex(self.effort.findData(values["effort"]))
         general.addRow("Default thinking", self.effort)
+        self.web = QCheckBox("Search the web when a question needs it (queries go to Exa)")
+        self.web.setChecked(values["web"])
+        general.addRow(self.web)
         self.approve = QCheckBox("Let the model change project files without asking")
         self.approve.setChecked(values["auto_approve"])
         general.addRow(self.approve)
@@ -247,7 +250,7 @@ class Settings(QDialog):
     def result_values(self):
         return dict(prompt=self.prompt.toPlainText(), effort=self.effort.currentData(), context=self.context.currentData(),
                     threads=self.threads.value(), mtp=self.mtp.isChecked(), reserve=self.reserve.value(),
-                    auto_approve=self.approve.isChecked(), focus=self.mode.currentText(), apps=self.apps.toPlainText(),
+                    auto_approve=self.approve.isChecked(), web=self.web.isChecked(), focus=self.mode.currentText(), apps=self.apps.toPlainText(),
                     focus_all=bool(self.scope.currentIndex()), excluded=self.excluded.toPlainText(),
                     extra=self.extra.text(), directory=self.directory.text())
 

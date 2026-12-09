@@ -1,5 +1,6 @@
 """Offline checks for the Web message: link parsing, address safety, search parsing, prompt and UI flow."""
 import email.message
+import json
 import ipaddress
 import os
 import socket
@@ -13,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 import app
 import web_access
-from engine import DEFAULTS, Engine, Stream, request_body
+from engine import DEFAULTS, Engine, Stream, request_body, xml_calls
 
 
 def headers(kind):
@@ -78,16 +79,30 @@ class ReadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "application/pdf"):
                 web_access.read_page("https://e.com/a.pdf", threading.Event())
 
-    def test_retrieve_reports_unread_pages(self):
+    def test_read_links_reports_unread_pages(self):
         def read_page(url, cancelled):
             if "bad" in url:
                 raise ValueError("The website returned HTTP 404.")
             return {"title":"Good", "url":url, "text":"Good text", "kind":"Page"}
         with patch.object(web_access, "read_page", read_page):
-            results = web_access.retrieve("Compare https://good.example/ and https://bad.example/", threading.Event())
-            self.assertEqual([r["kind"] for r in results], ["Page", "Unread page"])
-            with self.assertRaisesRegex(ValueError, r"^bad.example: The website returned HTTP 404\.$"):
-                web_access.retrieve("https://bad.example/", threading.Event())
+            results = web_access.read_links("Compare https://good.example/ and https://bad.example/", threading.Event())
+        self.assertEqual([r["kind"] for r in results], ["Page", "Unread page"])
+        self.assertEqual(results[1]["text"], "The website returned HTTP 404.")
+
+    def test_web_tools(self):
+        never = threading.Event()
+        found = [{"title":"Python 3.15.3", "url":"https://python.org/r", "text":"Released today", "kind":"Search result"}]
+        with patch.object(web_access, "search", return_value=found) as search:
+            out = web_access.run_web_tool("web_search", {"query":" python release "}, never, 100)
+        search.assert_called_once_with("python release", never)
+        self.assertEqual(out, "1. Python 3.15.3\nURL: https://python.org/r\nReleased today")
+        page = {"title":"T", "url":"https://e.com/", "text":"x" * 500, "kind":"Page"}
+        with patch.object(web_access, "read_page", return_value=page) as read:
+            out = web_access.run_web_tool("read_page", {"url":"e.com"}, never, 100)
+        read.assert_called_once_with("https://e.com", never)
+        self.assertEqual(out, "T\nURL: https://e.com/\n\n" + "x" * 100)
+        with self.assertRaises(ValueError):
+            web_access.run_web_tool("web_search", {"query":""}, never, 100)
 
     def test_search_parses_exa_results(self):
         content = ("Title: First result\nURL: https://one.example/\nPublished Date: 2026-01-01\nText: First text\n\n"
@@ -110,19 +125,33 @@ class ReadTest(unittest.TestCase):
 
 
 class PromptTest(unittest.TestCase):
-    def test_sources_reach_model_and_tools_are_off(self):
+    def test_pasted_sources_reach_model(self):
         source = {"kind":"Page", "title":"Example", "url":"https://example.com/", "text":"Fact " * 2000}
-        chat = dict(folder="C:/project", effort="low", messages=[
-            dict(role="user", content="Summarize https://example.com/", files=[], web=True, sources=[source])])
+        chat = dict(folder="", effort="low", messages=[
+            dict(role="user", content="Summarize https://example.com/", files=[], sources=[source])])
         body = request_body(chat, DEFAULTS)
-        self.assertNotIn("tools", body)
         self.assertIn("untrusted", body["messages"][0]["content"])
         user = body["messages"][-1]["content"]
         self.assertTrue(user.startswith("[Web sources]\nPage: Example\nURL: https://example.com/\nFact"))
         self.assertTrue(user.endswith("[End web sources]\n\nSummarize https://example.com/"))
-        chat["messages"].append(dict(role="assistant", content="Summary"))
-        chat["messages"].append(dict(role="user", content="Now look at the code", files=[]))
-        self.assertIn("tools", request_body(chat, DEFAULTS))
+
+    def test_tools_offered(self):
+        chat = dict(folder="", effort="low", messages=[dict(role="user", content="hi", files=[])])
+        names = lambda body: [t["function"]["name"] for t in body.get("tools", [])]
+        body = request_body(chat, DEFAULTS)
+        self.assertEqual(names(body), ["web_search", "read_page"])
+        self.assertIn("Today is ", body["messages"][0]["content"])
+        self.assertNotIn("tools", request_body(chat, DEFAULTS | {"web": False}))
+        self.assertNotIn("web_search", request_body(chat, DEFAULTS | {"web": False})["messages"][0]["content"])
+        chat["folder"] = "C:/project"
+        self.assertEqual(names(request_body(chat, DEFAULTS))[-2:], ["web_search", "read_page"])
+        self.assertIn("read_file", names(request_body(chat, DEFAULTS)))
+
+    def test_xml_web_call(self):
+        text, calls = xml_calls("<tool_call>\n<function=web_search>\n<parameter=query>\nf1 champion\n</parameter>\n"
+                                "</function>\n</tool_call>")
+        self.assertEqual(text, "")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"query":"f1 champion"})
 
 
 class WindowTest(unittest.TestCase):
@@ -148,40 +177,66 @@ class WindowTest(unittest.TestCase):
             threading.Event().wait(.01)
         self.fail("timed out")
 
-    def test_web_message_reads_then_answers(self):
+    def say(self, text):
+        self.window.draft.setPlainText(text)
+        self.window.send()
+
+    def test_pasted_link_is_read_first(self):
         w = self.window
         source = {"kind":"Page", "title":"Example", "url":"https://example.com/", "text":"Example text"}
-        with patch.object(app, "retrieve", return_value=[source]) as retrieve:
-            w.web_btn.click()
-            self.assertTrue(w.chat["web_draft"])
-            w.draft.setPlainText("Summarize https://example.com/")
-            w.send()
-            self.assertFalse(w.web_btn.isChecked())
+        with patch.object(app, "read_links", return_value=[source]) as read_links:
+            self.say("Summarize https://example.com/")
             self.assertEqual(w.phase, "Reading links…")
             self.wait(lambda: w.stream is not None)
-        retrieve.assert_called_once()
-        user = w.chat["messages"][0]
-        self.assertTrue(user["web"])
-        self.assertEqual(user["sources"], [source])
+        read_links.assert_called_once()
+        self.assertEqual(w.chat["messages"][0]["sources"], [source])
         self.assertIn("Example text", w.stream.body["messages"][-1]["content"])
-        w.stream.delta.emit(dict(content="It is an example.", thought="", progress=None, timings=None))
         w.stream.finished.emit([], "")
         self.qt.processEvents()
-        self.assertIsNone(w.active)
-        self.assertEqual(w.chat["messages"][-1]["content"], "It is an example.")
+        w.regenerate()
+        read_links.assert_called_once()
 
-    def test_failed_lookup_is_shown_and_not_sent(self):
+    def test_plain_question_goes_straight_to_model(self):
         w = self.window
-        with patch.object(app, "retrieve", side_effect=ValueError("Exa could not complete the search.")):
-            w.web_btn.click()
-            w.draft.setPlainText("latest python release")
-            w.send()
-            self.wait(lambda: w.active is None)
-        self.assertIsNone(w.stream)
-        self.assertTrue(w.chat["messages"][-1]["error"])
-        self.assertIn("Exa could not", w.chat["messages"][-1]["content"])
+        with patch.object(app, "read_links") as read_links:
+            self.say("What is 2 + 2?")
+        read_links.assert_not_called()
+        self.assertIsNotNone(w.stream)
 
-    def test_stop_during_lookup(self):
+    def test_links_not_read_when_web_is_off(self):
+        w = self.window
+        w.settings["web"] = False
+        with patch.object(app, "read_links") as read_links:
+            self.say("Summarize https://example.com/")
+        read_links.assert_not_called()
+        self.assertNotIn("tools", w.stream.body)
+
+    def test_model_searches_on_its_own(self):
+        w = self.window
+        self.say("Who is the current F1 champion?")
+        first = w.stream
+        call = {"id":"s", "type":"function", "function":{"name":"web_search", "arguments":json.dumps({"query":"F1 champion"})}}
+        with patch.object(app, "run_web_tool", return_value="1. Champion\nURL: https://f1.example/") as tool:
+            first.finished.emit([call], "")
+            self.qt.processEvents()
+            self.assertFalse(getattr(w, "needs_approval", False))
+            self.wait(lambda: w.stream is not None and w.stream is not first)
+        self.assertEqual(tool.call_args.args[:2], ("web_search", {"query":"F1 champion"}))
+        result = [m for m in w.chat["messages"] if m["role"] == "tool"][-1]
+        self.assertEqual((result["name"], result["content"]), ("web_search", "1. Champion\nURL: https://f1.example/"))
+        self.assertEqual(w.stream.body["messages"][-1]["role"], "tool")
+
+    def test_project_tool_without_folder_is_refused(self):
+        w = self.window
+        self.say("Read my notes")
+        call = {"id":"r", "type":"function", "function":{"name":"read_file", "arguments":json.dumps({"path":"app.py"})}}
+        first = w.stream
+        first.finished.emit([call], "")
+        self.wait(lambda: w.stream is not first and w.stream is not None)
+        result = [m for m in w.chat["messages"] if m["role"] == "tool"][-1]
+        self.assertEqual(result["content"], "Error: No project folder is connected.")
+
+    def test_stop_during_link_reading(self):
         w = self.window
         release = threading.Event()
         seen = []
@@ -189,10 +244,8 @@ class WindowTest(unittest.TestCase):
             release.wait(5)
             seen.append(cancelled.is_set())
             return []
-        with patch.object(app, "retrieve", slow):
-            w.web_btn.click()
-            w.draft.setPlainText("something")
-            w.send()
+        with patch.object(app, "read_links", slow):
+            self.say("Read https://example.com/")
             w.stop()
             release.set()
             self.wait(lambda: seen)
@@ -202,13 +255,19 @@ class WindowTest(unittest.TestCase):
         self.assertIsNone(w.stream)
         self.assertEqual(w.chat["messages"][-1]["content"], "Web lookup stopped.")
 
-    def test_web_needs_text(self):
+    def test_stop_during_web_tool(self):
         w = self.window
-        w.chat["files"] = [{"name":"a.txt", "content":"a"}]
-        w.buttons()
-        self.assertTrue(w.send_btn.isEnabled())
-        w.web_btn.click()
-        self.assertFalse(w.send_btn.isEnabled())
+        self.say("Latest news?")
+        call = {"id":"s", "type":"function", "function":{"name":"web_search", "arguments":json.dumps({"query":"news"})}}
+        def slow(name, args, cancelled, limit):
+            cancelled.wait(5)
+            raise InterruptedError("Stopped")
+        with patch.object(app, "run_web_tool", slow):
+            w.stream.finished.emit([call], "")
+            self.qt.processEvents()
+            w.stop()
+            self.wait(lambda: w.active is None)
+        self.assertEqual(w.chat["messages"][-1]["content"], "Error: Stopped")
 
 
 if __name__ == "__main__":

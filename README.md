@@ -24,10 +24,11 @@ It includes streaming chat, Markdown, local history, attachments, and connected-
 write approvals. The Vulkan build of llama.cpp shares the model between the graphics card and RAM.
 Focus mode is opt-in. Select the desktop apps to pause in Settings → Focus.
 
-Click **Web** in the composer for a single message. Paste a public HTTP(S) link and ask about
-the page, or type a search query. The app reads links directly and sends search queries to
-Exa. Source links appear in the conversation. Replies are generated on the PC, and ordinary
-chat continues to work offline. Link reading supports public HTML and text pages.
+Qwen searches the web on its own when a question needs current information, such as news,
+releases, prices or the weather, and answers with source links. Questions it can answer by
+itself never leave the PC. Links you paste are read before it answers; it reads public HTML
+and text pages. Search queries go to Exa. Turn this off in Settings → General for fully
+offline chat.
 
 On 64-bit Windows with Python 3.13 and about 26 GB of free space, open PowerShell in the
 checkout containing this Windows port and run:

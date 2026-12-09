@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
     QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from engine import DATA, DEFAULTS, EFFORT, HERE, Engine, Stream, project_enabled, read, request_body, save, xml_calls
+from engine import DATA, DEFAULTS, EFFORT, HERE, Engine, Stream, read, request_body, save, tools, xml_calls
 from project import attachment, run_tool
-from web_access import retrieve, supplied_links
+from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
 from widgets import Composer, Markdown, Settings, button, icon, muted, rendered_reply
 
 
@@ -57,7 +57,6 @@ def stylesheet(app):
         QFrame#side {{border-right:1px solid {line};}}
         QPushButton {{background:transparent; border:0; padding:5px 8px; border-radius:6px;}}
         QPushButton:hover {{background:{hover};}}
-        QPushButton#web:checked {{background:{soft}; border:1px solid {faint};}}
         QPushButton:disabled {{color:{faint};}}
         QPushButton#new {{background:{soft}; text-align:left; font-weight:600; padding:8px 10px;}}
         QListWidget::item {{padding:5px 8px; border-radius:6px;}}
@@ -108,6 +107,7 @@ class Window(QMainWindow):
         self.live = None
         self.engine = Engine()
         self.web_cancel = None
+        self.tool_cancel = threading.Event()
         self.web_done.connect(self.web_result)
         self.engine.status.connect(self.model_status)
         self.tool_done.connect(self.tool_result)
@@ -245,11 +245,6 @@ class Window(QMainWindow):
             self.effort.addItem(value, key)
         self.effort.currentIndexChanged.connect(self.change_effort)
         controls.addWidget(self.effort)
-        self.web_btn = QPushButton("Web", objectName="web")
-        self.web_btn.setCheckable(True)
-        self.web_btn.setToolTip("Read pasted links or send this message's search query to Exa.")
-        self.web_btn.clicked.connect(self.toggle_web)
-        controls.addWidget(self.web_btn)
         controls.addStretch()
         self.send_btn = button("↑", self.send_or_stop, "Send message")
         self.send_btn.setObjectName("send")
@@ -285,7 +280,6 @@ class Window(QMainWindow):
         if self.selected:
             self.persist(self.chat)
         self.selected = cid
-        self.web_btn.setChecked(bool(self.chat.get("web_draft")))
         self.draft.setPlainText(self.chat.get("draft", ""))
         self.effort.setCurrentIndex(self.effort.findData(self.chat["effort"]))
         self.sidebar()
@@ -367,17 +361,16 @@ class Window(QMainWindow):
         own = self.active == self.selected
         self.send_btn.setText("▪" if own else "↑")
         self.send_btn.setAccessibleName("Stop generating" if own else "Send message")
-        has_input = self.chat.get("draft", "").strip() or (self.chat["files"] and not self.web_btn.isChecked())
+        has_input = self.chat.get("draft", "").strip() or self.chat["files"]
         self.send_btn.setEnabled(own or (not self.active and self.state == "ready" and bool(has_input)))
-        self.web_btn.setEnabled(not own)
         self.plus.setEnabled(not own)
 
     def model_status(self, state, message):
         self.state, self.status_text = state, message
         self.status_label.setText(self.speed if state == "ready" and self.speed else message)
         self.dot.setStyleSheet("color:" + {"ready":"#329957", "loading":"#d18a20", "failed":"#c94747"}[state])
-        subtitle = ("Read pasted links or search Exa with this message." if self.web_btn.isChecked()
-                    else "Qwen4 35B runs entirely on this PC.")
+        subtitle = ("Qwen4 35B runs on this PC and searches the web when a question needs it."
+                    if self.settings["web"] else "Private and offline. Qwen4 35B runs entirely on this PC.")
         self.subtitle.setText(subtitle if state == "ready" else message)
         self.retry.setVisible(state == "failed")
         self.buttons()
@@ -397,19 +390,12 @@ class Window(QMainWindow):
             self.chips.addWidget(chip)
         self.chips.addStretch()
         self.draft.setPlaceholderText(f"Ask about {Path(folder).name}, or ask for changes…" if folder else "Message Qwen")
-        if self.web_btn.isChecked():
-            self.draft.setPlaceholderText("Search the web, or paste a link and ask about it")
         self.heading.setText("Working in " + Path(folder).name if folder else "What can I help with?")
 
     def remove_file(self, index):
         self.chat["files"].pop(index)
         self.attachments()
         self.buttons()
-
-    def toggle_web(self, checked):
-        self.chat["web_draft"] = checked
-        self.attachments()
-        self.model_status(self.state, self.status_text)
 
     def plus_menu(self):
         menu = QMenu(self)
@@ -548,15 +534,12 @@ class Window(QMainWindow):
             return
         chat = self.chat
         text = self.draft.toPlainText().strip()
-        web = self.web_btn.isChecked()
-        if not (text or chat["files"]) or (web and not text):
+        if not (text or chat["files"]):
             return
         if not chat["messages"]:
             line = (text or chat["files"][0]["name"]).splitlines()[0]
             chat["title"] = line[:48] + ("…" if len(line) > 48 else "")
-        chat["messages"].append(dict(role="user", content=text, files=chat["files"], web=web))
-        chat["web_draft"] = False
-        self.web_btn.setChecked(False)
+        chat["messages"].append(dict(role="user", content=text, files=chat["files"]))
         chat["files"] = []
         self.draft.clear()
         self.begin()
@@ -579,13 +562,14 @@ class Window(QMainWindow):
         if self.settings["focus"].startswith("Only while"):
             self.apply_focus()
         user = self.chat["messages"][-1]
-        if user.get("web") and not user.get("sources"):
-            self.phase = "Reading links…" if supplied_links(user["content"]) else "Searching the web…"
+        # Pasted links are read before the model answers. Searches are the model's own tool calls.
+        if self.settings["web"] and "sources" not in user and supplied_links(user["content"]):
+            self.phase = "Reading links…"
             self.web_cancel = cancelled = threading.Event()
             epoch, text = self.epoch, user["content"]
             def lookup():
                 try:
-                    self.web_done.emit(epoch, retrieve(text, cancelled), "")
+                    self.web_done.emit(epoch, read_links(text, cancelled), "")
                 except Exception as exc:
                     self.web_done.emit(epoch, [], str(exc))
             self.refresh()
@@ -672,9 +656,9 @@ class Window(QMainWindow):
             else:
                 msg["content"] += ("\n\n" if msg["content"] else "") + error
                 msg["error"] = True
-        if project_enabled(chat) and not error and not calls and "<tool_call>" in msg["content"]:
+        if tools(chat, self.settings) and not error and not calls and "<tool_call>" in msg["content"]:
             msg["content"], calls = xml_calls(msg["content"])
-        if error or not calls or not project_enabled(chat):
+        if error or not calls:
             self.finish()
             return
         msg["tool_calls"] = calls
@@ -695,7 +679,9 @@ class Window(QMainWindow):
             return
         write = fn["name"] in ("write_file", "edit_file")
         self.needs_approval = write and not self.settings["auto_approve"] and self.active not in self.allowed
-        self.phase = "Waiting for your approval…" if self.needs_approval else "Using project tools…"
+        self.phase = ("Waiting for your approval…" if self.needs_approval else "Searching the web…"
+                      if fn["name"] == "web_search" else "Reading a web page…" if fn["name"] == "read_page"
+                      else "Using project tools…")
         self.refresh()
         if not self.needs_approval:
             self.execute_tool()
@@ -735,9 +721,18 @@ class Window(QMainWindow):
         fn = self.pending[0]["function"]
         folder = self.chats[self.active]["folder"]
         epoch = self.epoch
+        self.tool_cancel = cancelled = threading.Event()
+        # Pages share the context with the conversation, so one page gets at most half of it.
+        limit = self.settings["context"] // 2
         def task():
             try:
-                output = run_tool(folder, fn["name"], json.loads(fn["arguments"]))
+                args = json.loads(fn["arguments"])
+                if fn["name"] in WEB_TOOLS:
+                    output = run_web_tool(fn["name"], args, cancelled, limit)
+                elif not folder:
+                    raise ValueError("No project folder is connected.")
+                else:
+                    output = run_tool(folder, fn["name"], args)
             except Exception as exc:
                 output = "Error: " + str(exc)
             self.tool_done.emit(epoch, output[:40000])
@@ -767,6 +762,7 @@ class Window(QMainWindow):
             self.stream.stop()
         elif self.active:
             if self.working:
+                self.tool_cancel.set()
                 self.phase = "Stopping…"
                 return
             for call in self.pending:
