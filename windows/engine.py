@@ -28,9 +28,15 @@ SERVER = HERE / "runtime" / "llama-server.exe"
 DATA = Path(os.environ["LOCALAPPDATA"]) / "QwenLocal"
 DATA.mkdir(exist_ok=True, parents=True)
 EFFORT = {"off": "Instant", "low": "Think a little", "high": "Think", "xhigh": "Think hard"}
+# The first default prompt; settings that still hold it get the current one.
+OLD_PROMPTS = ("You are a helpful, direct assistant running locally on the user's PC. Answer the question that was "
+               "asked, completely and honestly. Use Markdown for formatting and fenced code blocks for code.",)
+# Scored on 44 checkable tasks (math, logic, format rules, code run against tests), two runs each: 41.5/44 and
+# 10% fewer tokens, against 40.5/44 for the first prompt.
 DEFAULTS = dict(prompt="You are a helpful, direct assistant running locally on the user's PC. "
-                "Answer the question that was asked, completely and honestly. "
-                "Use Markdown for formatting and fenced code blocks for code.",
+                "Answer the question that was asked, completely and honestly; if you are unsure, say so instead of "
+                "guessing. Follow format instructions exactly. For math, logic and counting, check your result "
+                "before answering. Use Markdown for formatting and fenced code blocks for code.",
                 effort="low", context=65536, threads=6, mtp=False, focus="Off", apps="",
                 focus_all=True, excluded="Code.exe\nCodex.exe\nTaskmgr.exe", auto_approve=False, web=True, auto_compact=True,
                 reserve=1024, extra="", directory=str(MODELS))
