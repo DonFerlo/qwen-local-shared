@@ -175,11 +175,15 @@ class Engine(QObject):
             conn.close()
 
 
-COMPACT_PROMPT = ("Summarize our conversation so far so the summary can replace the earlier messages. Keep the "
-                  "user's goals and preferences, decisions made, facts and numbers established, important file "
-                  "names and code, web sources with their URLs, and open questions or unfinished tasks. Include "
-                  "whatever still matters from any earlier summary. Write compact Markdown notes, at most about "
-                  "600 words, and add nothing new.")
+# Scored on the PC with an 18K-token chat holding 20 facts and 3 late corrections: this prompt kept 20/20 in
+# three runs; the first version dropped the user's formatting preference (19/20).
+COMPACT_PROMPT = ("Summarize our conversation so far so the summary can fully replace the earlier messages. Start "
+                  "with how the user wants you to respond (format, length, language, tone). Then preserve every "
+                  "concrete detail exactly: names, dates, times, numbers, prices, booking codes, file names, "
+                  "versions, URLs, decisions and their reasons, constraints, and open tasks. When something was "
+                  "changed or corrected later, keep only the newest value. Leave out general advice that could "
+                  "simply be given again. Include whatever still matters from any earlier summary. Write compact "
+                  "Markdown notes under headings, at most about 800 words, and add nothing new.")
 COMPACT_AT = .8  # share of the context window that triggers automatic compaction
 CHARS_PER_TOKEN = 3.2
 
@@ -195,7 +199,7 @@ def compact_body(chat, settings, upto):
     body.pop("tools", None)
     body["messages"].append({"role": "user", "content": COMPACT_PROMPT})
     body["chat_template_kwargs"] = {"enable_thinking": False, "reasoning_effort": "off", "preserve_thinking": False}
-    body.update(max_tokens=1500, temperature=.3, top_p=.8, presence_penalty=0)
+    body.update(max_tokens=2000, temperature=.3, top_p=.8, presence_penalty=0)
     return body
 
 
