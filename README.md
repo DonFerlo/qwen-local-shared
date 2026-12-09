@@ -1,0 +1,71 @@
+# Qwen Local
+
+A clean, native macOS chat app that runs **Qwen4-35B-A3B (abliterated)** fully offline on an
+Apple Silicon Mac with **16 GB RAM**, tuned to actually be usable on that machine.
+
+- ChatGPT/Claude-style chat with streaming, Markdown, code blocks, chat history
+- **+** menu: attach files (text, code, PDF, Word, RTF, HTML) or **connect a folder** so the model can
+  list, read, search, write and edit files in it (writes ask for approval)
+- Thinking levels: Instant / Think a little / Think / Think hard
+- **Focus mode:** while the app is open, every other app is *paused, not quit* (e.g. Netflix in Brave
+  just freezes), and their memory is pushed out of RAM so the model gets everything. Quitting the app
+  resumes them and shuts the model down; a watchdog does the same if the app crashes.
+
+> **Setting this up with an AI agent?** Point it at [`AGENTS.md`](AGENTS.md): it has exact,
+> step-by-step instructions.
+
+## Quick start
+
+```bash
+git clone <this repo URL> ~/qwenlocal          # must be this path
+brew install llama.cpp aria2                    # llama.cpp build 12977+ (Qwen4 support)
+~/qwenlocal/scripts/download-model.sh           # 24.5 GB, resumable, verifies checksums
+~/qwenlocal/app/scripts/bundle.sh               # builds + installs ~/Applications/Qwen Local.app
+~/qwenlocal/scripts/doctor.sh                   # must say READY
+open -a "$HOME/Applications/Qwen Local.app"
+```
+
+Requirements: Apple Silicon, macOS 14+, 16 GB RAM, ~26 GB free disk, Xcode Command Line Tools.
+
+## The model
+
+[`SC117/Qwen4-35B-A3B-abliterated-UD-GGUF`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF),
+quant `UD-IQ2_XS` (2 split files). It's a mixture-of-experts model: 35B parameters total, ~3B used
+per token, so it computes like a small model but all experts must stay reachable in memory.
+Weights are **not** in this repo; `scripts/download-model.sh` fetches them.
+
+## Tuning (what was tested on an M2 / 16 GB)
+
+The app runs `llama-server` with:
+
+```
+-c 16384 -t 4 --parallel 1 -fa on -ctk q8_0 -ctv q8_0 --jinja
+--fit on --fit-target 5120 --lazy-mode on --no-ui
+```
+
+| Setting | Result |
+|---|---|
+| **Chosen config + focus mode + memory squeeze** | **~6–14 tok/s answers, ~19 tok/s file reading**, memory stays ≥23% free |
+| Other uploads / quants of the same model | 3–6 tok/s |
+| `--fit-target` 3072 / 4096 | memory drops to ≤13% free, near-freeze |
+| MTP speculative decoding | ~2× slower |
+| `-t 6` | slower than `-t 4` |
+| `-ub 1024/2048` | faster file reading, slower answers |
+| `--mlock` | fails (macOS wired-memory limit) |
+| `-ot …=CPU` overrides | disables `--fit`, everything lands on GPU, out of memory |
+
+Why focus mode matters: the model is memory-mapped from disk, so under memory pressure macOS evicts
+*the model* first and re-reads it from SSD on every token. Pausing other apps, then briefly
+allocating memory to force their pages into compression/swap ("squeeze"), keeps the model in RAM.
+
+## Repo layout
+
+```
+app/                     SwiftUI app (Swift Package); app/scripts/bundle.sh builds + installs it
+models/UD-IQ2_XS/        urls.txt + SHA256SUMS.txt (weights are downloaded here)
+scripts/download-model.sh  download + verify the model
+scripts/doctor.sh          check all requirements
+scripts/safe-*.sh, sustained.sh, focus-*.sh   optional benchmark tools with memory watchdogs
+```
+
+App data lives in `~/Library/Application Support/QwenLocal/` (chats, engine log).

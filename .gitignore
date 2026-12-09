@@ -1,0 +1,10 @@
+# Model weights are downloaded separately (scripts/download-model.sh)
+models/**/*.gguf
+models/**/*.aria2
+models/download.log
+models/.metadata_never_index
+# Local build / benchmark output
+app/.build/
+bench/
+.venv/
+.DS_Store
