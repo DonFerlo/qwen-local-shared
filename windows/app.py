@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QPlainTextEdit,
     QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from engine import DATA, DEFAULTS, EFFORT, HERE, Engine, Stream, read, request_body, save, tools, xml_calls
+from engine import (COMPACT_AT, DATA, DEFAULTS, EFFORT, HERE, Engine, Stream, compact_body, estimate_tokens,
+    needs_compaction, read, request_body, save, tools, xml_calls)
 from project import attachment, run_tool
 from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
 from urllib.parse import urlsplit
@@ -146,6 +147,7 @@ class Window(QMainWindow):
         self.pending, self.allowed = [], set()
         self.working = False
         self.epoch = ""
+        self.compaction = None
         self.think_start = None
         self.focuser = None
         self.paused_apps = {}
@@ -325,6 +327,10 @@ class Window(QMainWindow):
         effort_row.addWidget(glyph_label("chevron_down", THEME["ink"], 9))
         self.effort.setFixedHeight(28)
         controls.addWidget(self.effort)
+        self.meter = button("", self.context_menu)
+        self.meter.setObjectName("subtle")
+        self.meter.setAccessibleName("Context used")
+        controls.addWidget(self.meter)
         controls.addStretch()
         self.send_btn = button("", self.send_or_stop, "Send message")
         self.send_btn.setObjectName("send")
@@ -573,8 +579,13 @@ class Window(QMainWindow):
         self.live = None
         calls = {c["id"]: c for m in msgs for c in m.get("tool_calls", [])}
         previous = None
+        boundary = self.chat.get("compacted", 0) if self.chat.get("summary") else 0
         for i, m in enumerate(msgs):
             last = i == len(msgs)-1
+            if i == boundary and i:
+                self.rows.addSpacing(18)
+                self.summary_row()
+                previous = "user"
             if previous:
                 # Messages sit 18 px apart; tool steps tuck in 6 px from their neighbours, as on the Mac.
                 self.rows.addSpacing(18 if "user" in (previous, m["role"]) else 6)
@@ -604,6 +615,9 @@ class Window(QMainWindow):
                         row.addWidget(action)
                     row.addStretch()
                     self.rows.addLayout(row)
+        if boundary and boundary == len(msgs):
+            self.rows.addSpacing(18)
+            self.summary_row()
         phase = QWidget()
         row = QHBoxLayout(phase)
         row.setContentsMargins(2, 14, 0, 0)
@@ -618,7 +632,12 @@ class Window(QMainWindow):
         self.rows.addStretch(1)
         self.approval_card()
         self.model_status(self.state, self.status_text)
+        self.update_meter()
         self.scroll_down()
+
+    def summary_row(self):
+        toggle = Disclosure("Earlier messages were summarized to free up context", "doc")
+        self.details(toggle, self.chat["summary"])
 
     def user_row(self, m):
         column = QVBoxLayout()
@@ -736,6 +755,10 @@ class Window(QMainWindow):
         text = self.draft.toPlainText().strip()
         if not (text or chat["files"]):
             return
+        if text.casefold() == "/compact":
+            self.draft.clear()
+            self.compact()
+            return
         if not chat["messages"]:
             line = (text or chat["files"][0]["name"]).splitlines()[0]
             chat["title"] = line[:48] + ("…" if len(line) > 48 else "")
@@ -761,7 +784,16 @@ class Window(QMainWindow):
         self.sidebar()
         if self.settings["focus"].startswith("Only while"):
             self.apply_focus()
-        user = self.chat["messages"][-1]
+        chat = self.chat
+        upto = len(chat["messages"]) - 1  # everything before the new message
+        if (self.settings["auto_compact"] and upto - chat.get("compacted", 0) >= 2
+                and needs_compaction(chat, self.settings)):
+            self.run_compaction(upto, resume=True)
+            return
+        self.prepare()
+
+    def prepare(self):
+        user = self.chats[self.active]["messages"][-1]
         # Pasted links are read before the model answers. Searches are the model's own tool calls.
         if self.settings["web"] and "sources" not in user and supplied_links(user["content"]):
             self.phase = "Reading links…"
@@ -776,6 +808,74 @@ class Window(QMainWindow):
             threading.Thread(target=lookup, daemon=True).start()
             return
         self.start_turn()
+
+    def can_compact(self):
+        return (not self.active and self.state == "ready" and
+                len(self.chat["messages"]) - self.chat.get("compacted", 0) >= 2)
+
+    def compact(self):
+        """Summarize the whole conversation; later requests send the summary instead of the old messages."""
+        if not self.can_compact():
+            return
+        self.active = self.selected
+        self.epoch = uuid.uuid4().hex
+        self.turns = 0
+        self.run_compaction(len(self.chat["messages"]), resume=False)
+
+    def run_compaction(self, upto, resume):
+        chat = self.chats[self.active]
+        self.phase = "Compacting the conversation…"
+        self.compaction = dict(upto=upto, resume=resume, parts=[])
+        stream = Stream(self.engine, compact_body(chat, self.settings, upto))
+        self.stream = stream
+        stream.delta.connect(self.compact_delta)
+        stream.finished.connect(self.compact_end)
+        self.refresh()
+        threading.Thread(target=stream.run, daemon=True).start()
+
+    def compact_delta(self, event):
+        if self.sender() == self.stream and self.compaction:
+            self.compaction["parts"].append(event["content"])
+
+    def compact_end(self, calls, error):
+        if self.sender() != self.stream or not self.compaction:
+            return
+        job, self.compaction, self.stream = self.compaction, None, None
+        chat = self.chats[self.active]
+        summary = "".join(job["parts"]).strip()
+        if error == "stopped":
+            chat["messages"].append(dict(role="assistant", error=True, content="Stopped while compacting the conversation."))
+            self.finish()
+        elif error or not summary:
+            if job["resume"]:
+                self.prepare()  # answer anyway; the oldest turns are dropped to fit, as before
+                return
+            chat["messages"].append(dict(role="assistant", error=True,
+                                         content="Could not compact the conversation. " + (error or "The summary was empty.")))
+            self.finish()
+        else:
+            chat["summary"] = summary
+            chat["compacted"] = job["upto"]
+            self.persist(chat)
+            if job["resume"]:
+                self.prepare()
+            else:
+                self.finish()
+
+    def update_meter(self):
+        chat = self.chat
+        used, total = estimate_tokens(chat, self.settings), self.settings["context"]
+        self.meter.setText(f"{used / 1000:.1f}k / {total // 1024}k")
+        self.meter.setToolTip(f"About {used:,} of {total:,} tokens of context used. Click to compact the conversation.")
+        self.meter.setStyleSheet(f"color:{THEME['warn']};" if used > COMPACT_AT * total else "")
+        self.meter.setVisible(bool(chat["messages"]))
+
+    def context_menu(self):
+        menu = QMenu(self)
+        used, total = estimate_tokens(self.chat, self.settings), self.settings["context"]
+        menu.addAction(f"About {used:,} of {total:,} tokens used").setEnabled(False)
+        menu.addAction("Compact conversation   /compact", self.compact).setEnabled(self.can_compact())
+        menu.exec(self.meter.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     def web_result(self, epoch, sources, error):
         if not self.active or self.epoch != epoch or self.web_cancel is None:
@@ -827,6 +927,9 @@ class Window(QMainWindow):
         elif event["progress"]:
             pp = event["progress"]
             self.phase = f"Reading {pp.get('processed', 0)} / {pp.get('total', 0)} tokens…"
+        usage = event.get("usage") or {}
+        if usage.get("total_tokens"):
+            msg["context_tokens"] = usage["total_tokens"]
         timing = event["timings"] or {}
         if timing.get("predicted_per_second"):
             rate = f"{timing['predicted_per_second']:.1f} tok/s"

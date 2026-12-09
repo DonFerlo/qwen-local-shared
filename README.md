@@ -30,6 +30,12 @@ itself never leave the PC. Links you paste are read before it answers; it reads 
 and text pages. Search queries go to Exa. Turn this off in Settings → General for fully
 offline chat.
 
+The model gets a 64K-token context by default, which keeps full speed on an 8 GB graphics card;
+128K is available in Settings → Model but runs at about half speed. The meter next to the
+thinking level shows how much is used. When a conversation nears the limit, Qwen summarizes the
+earlier messages and continues from the summary; earlier messages stay visible. Type `/compact`
+or click the meter to compact sooner, and turn automatic compaction off in Settings → General.
+
 On 64-bit Windows with Python 3.13 and about 26 GB of free space, open PowerShell in the
 checkout containing this Windows port and run:
 

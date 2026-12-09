@@ -364,6 +364,9 @@ class Settings(QDialog):
         self.web = QCheckBox("Search the web when a question needs it (queries go to Exa)")
         self.web.setChecked(values["web"])
         general.addRow(self.web)
+        self.compact = QCheckBox("Compact the conversation automatically when the context is nearly full")
+        self.compact.setChecked(values["auto_compact"])
+        general.addRow(self.compact)
         self.approve = QCheckBox("Let the model change project files without asking")
         self.approve.setChecked(values["auto_approve"])
         general.addRow(self.approve)
@@ -423,8 +426,9 @@ class Settings(QDialog):
         row.addWidget(button("Choose…", choose))
         model.addRow("Model folder", row)
         self.context = QComboBox()
-        for n in (8192, 16384, 32768, 65536):
-            self.context.addItem(f"{n//1024}K tokens", n)
+        # Measured on an RTX 4060 8 GB: 64K keeps full speed; 128K roughly halves it.
+        for n in (8192, 16384, 32768, 65536, 131072):
+            self.context.addItem(f"{n//1024}K tokens" + (" (slow)" if n > 65536 else ""), n)
         self.context.setCurrentIndex(self.context.findData(values["context"]))
         model.addRow("Context length", self.context)
         self.threads = QSpinBox()
@@ -455,7 +459,8 @@ class Settings(QDialog):
     def result_values(self):
         return dict(prompt=self.prompt.toPlainText(), effort=self.effort.currentData(), context=self.context.currentData(),
                     threads=self.threads.value(), mtp=self.mtp.isChecked(), reserve=self.reserve.value(),
-                    auto_approve=self.approve.isChecked(), web=self.web.isChecked(), focus=self.mode.currentText(), apps=self.apps.toPlainText(),
+                    auto_approve=self.approve.isChecked(), web=self.web.isChecked(),
+                    auto_compact=self.compact.isChecked(), focus=self.mode.currentText(), apps=self.apps.toPlainText(),
                     focus_all=bool(self.scope.currentIndex()), excluded=self.excluded.toPlainText(),
                     extra=self.extra.text(), directory=self.directory.text())
 
