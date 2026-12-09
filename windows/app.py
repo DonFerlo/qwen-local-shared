@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QLockFile, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QPalette, QShortcut, QTextDocument
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QPlainTextEdit, QFileDialog, QFrame, QHBoxLayout,
     QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
@@ -54,11 +54,11 @@ def stylesheet(app):
         QWidget {{font-family:'Segoe UI'; font-size:14px; color:{ink};}}
         QMainWindow, QWidget#main, QWidget#paper, QScrollArea, QTextBrowser {{background:{bg}; border:0;}}
         QFrame#side, QListWidget {{background:{side}; border:0;}}
-        QFrame#side {{border-right:1px solid {line};}}
+        QFrame#side {{border-right:1px solid {rule};}}
         QPushButton {{background:transparent; border:0; padding:5px 8px; border-radius:6px;}}
         QPushButton:hover {{background:{hover};}}
         QPushButton:disabled {{color:{faint};}}
-        QPushButton#new {{background:{soft}; text-align:left; padding:8px 10px; border-radius:8px;}}
+        QPushButton#new {{background:{button}; text-align:left; padding:8px 10px; border-radius:8px;}}
         QPushButton#new:hover {{background:{hover};}}
         QListWidget {{outline:0;}}
         QListWidget::item {{padding:6px 8px; border-radius:6px;}}
@@ -76,13 +76,13 @@ def stylesheet(app):
         QFrame#composer {{background:{bg}; border:1px solid {line}; border-radius:20px;}}
         QFrame#composer[focused="true"] {{border-color:{focus};}}
         QTextEdit#draft {{background:transparent; border:0;}}
-        QPushButton#plus {{border-radius:14px; border:1px solid {line}; padding:0;}}
+        QPushButton#plus {{border-radius:14px; padding:0;}}
         QPushButton#send {{border-radius:15px; background:{ink}; padding:0;}}
-        QPushButton#send:disabled {{background:{line};}}
-        QPushButton#effort {{color:{faint}; font-size:13px; padding:4px 8px;}}
-        QPushButton#chip {{background:{soft}; border-radius:12px; padding:4px 10px; font-size:12px;}}
+        QPushButton#send:disabled {{background:{soft};}}
+        QPushButton#effort {{padding:0;}}
+        QPushButton#chip {{background:{chip}; border-radius:12px; padding:4px 10px; font-size:12px;}}
         QLabel#bubble {{background:{soft}; border-radius:18px; padding:10px 14px;}}
-        QFrame#footer {{border-top:1px solid {line};}}
+        QFrame#footer {{border-top:1px solid {rule};}}
         QFrame#codeblock {{background:{codebg}; border:1px solid {line}; border-radius:10px;}}
         QFrame#codehead {{background:{codehead}; border-top-left-radius:9px; border-top-right-radius:9px;}}
         QLabel#codelang {{color:{faint}; font-size:12px; font-weight:600;}}
@@ -194,6 +194,7 @@ class Window(QMainWindow):
         new_row.addWidget(shortcut)
         left.addWidget(new)
         self.list = QListWidget()
+        self.list.setIconSize(QSize(14, 14))
         self.list.itemSelectionChanged.connect(self.choose_chat)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.chat_menu)
@@ -225,7 +226,7 @@ class Window(QMainWindow):
         foot.addLayout(row)
         self.focus_btn = button("Focus mode off", self.focus_menu)
         self.focus_btn.setObjectName("subtle")
-        self.focus_btn.setIcon(sym("pause", None, 14))
+        self.focus_btn.setIcon(sym("pausecircle", None, 15))
         foot.addWidget(self.focus_btn, 0, Qt.AlignLeft)
         left.addWidget(footer)
         split.addWidget(side)
@@ -310,9 +311,19 @@ class Window(QMainWindow):
         self.plus.setAccessibleName("Attach files or connect a folder")
         self.plus.clicked.connect(self.plus_menu)
         controls.addWidget(self.plus)
+        # Icon, label and a small chevron, like the SwiftUI menu label.
         self.effort = button("", self.effort_menu, "How much the model thinks before answering. Instant is fastest.")
         self.effort.setObjectName("effort")
         self.effort.setAccessibleName("Thinking level")
+        effort_row = QHBoxLayout(self.effort)
+        effort_row.setContentsMargins(6, 0, 6, 0)
+        effort_row.setSpacing(5)
+        self.effort_icon = QLabel()
+        self.effort_text = QLabel()
+        effort_row.addWidget(self.effort_icon)
+        effort_row.addWidget(self.effort_text)
+        effort_row.addWidget(glyph_label("chevron_down", THEME["ink"], 9))
+        self.effort.setFixedHeight(28)
         controls.addWidget(self.effort)
         controls.addStretch()
         self.send_btn = button("", self.send_or_stop, "Send message")
@@ -418,8 +429,9 @@ class Window(QMainWindow):
 
     def show_effort(self):
         key = self.chat["effort"]
-        self.effort.setText(EFFORT[key])
-        self.effort.setIcon(sym(EFFORT_ICON[key], None, 14))
+        self.effort_text.setText(EFFORT[key])
+        self.effort_icon.setPixmap(glyph(EFFORT_ICON[key], THEME["ink"], 15))
+        self.effort.setFixedWidth(self.effort.layout().sizeHint().width())
 
     def effort_menu(self):
         menu = QMenu(self)
@@ -483,13 +495,13 @@ class Window(QMainWindow):
         clear(self.chips)
         folder = self.chat["folder"]
         if folder:
-            chip = button(Path(folder).name + "  ×", lambda: self.set_folder(""), folder)
+            chip = button(" " + Path(folder).name + "  ×", lambda: self.set_folder(""), folder)
             chip.setObjectName("chip")
             chip.setIcon(sym("folder", THEME["accent"], 13))
             chip.setEnabled(self.active != self.selected)
             self.chips.addWidget(chip)
         for i, file in enumerate(self.chat["files"]):
-            chip = button(file["name"] + "  ×", lambda checked=False, n=i: self.remove_file(n))
+            chip = button(" " + file["name"] + "  ×", lambda checked=False, n=i: self.remove_file(n))
             chip.setObjectName("chip")
             chip.setIcon(sym("doc", None, 13))
             chip.setToolTip(file["name"])
@@ -617,7 +629,7 @@ class Window(QMainWindow):
             chips.setSpacing(6)
             chips.addStretch()
             for a in files:
-                chip = QPushButton(a["name"], objectName="chip")
+                chip = QPushButton(" " + a["name"], objectName="chip")
                 chip.setIcon(sym("doc", None, 13))
                 chips.addWidget(chip)
             column.addLayout(chips)
@@ -625,8 +637,11 @@ class Window(QMainWindow):
             row = horizontal()
             row.addStretch()
             bubble = plain(m["content"])
+            bubble.setObjectName("bubble")
+            bubble.ensurePolished()
             preferred = max((bubble.fontMetrics().horizontalAdvance(s[:500]) for s in m["content"].splitlines()), default=0) + 32
             bubble.setMaximumWidth(min(560, preferred))
+            bubble.setWordWrap(preferred > 560)  # a wrapping label reserves a second line even for short text
             bubble.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Fixed)
             bubble.setObjectName("bubble")
             row.addWidget(bubble, 0, Qt.AlignTop)
@@ -635,7 +650,7 @@ class Window(QMainWindow):
             row = horizontal()
             row.addStretch()
             title = source["title"] if len(source["title"]) <= 60 else source["title"][:59] + "…"
-            link = button(title, lambda checked=False, url=source["url"]: QDesktopServices.openUrl(QUrl(url)), source["url"])
+            link = button(" " + title, lambda checked=False, url=source["url"]: QDesktopServices.openUrl(QUrl(url)), source["url"])
             link.setObjectName("chip")
             link.setIcon(sym("warning" if source["kind"] == "Unread page" else "link", None, 13))
             row.addWidget(link)
@@ -1036,7 +1051,7 @@ class Window(QMainWindow):
         else:
             label = "Focus: no other apps paused"
         self.focus_btn.setText(label)
-        self.focus_btn.setIcon(sym("pause", THEME["accent"] if count else None, 14))
+        self.focus_btn.setIcon(sym("pausecircle", THEME["accent"] if count else None, 15))
 
     def focus_menu(self):
         menu = QMenu(self)

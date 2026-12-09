@@ -17,12 +17,15 @@ from focus import desktop_apps
 
 # Colors and icons follow the macOS app: system-gray text, hairline borders, Segoe Fluent Icons in
 # place of SF Symbols. THEME starts light so widgets work before stylesheet() runs.
-LIGHT = dict(bg="#ffffff", side="#f4f4f6", ink="#202023", faint="#6e6e76", tertiary="#a2a2aa", line="#e2e2e7",
-             soft="#efeff2", hover="#e7e7ec", accent="#0a6cf0", danger="#d12f2f", warn="#e08a10",
-             codebg="#f7f7f9", codehead="#efeff2", focus="#c7c7cf")
-DARK = dict(bg="#202022", side="#29292c", ink="#efeff1", faint="#a8a8b0", tertiary="#74747c", line="#3c3c40",
-            soft="#333336", hover="#414145", accent="#4c9bff", danger="#ff6b6b", warn="#f0a040",
-            codebg="#27272a", codehead="#2f2f32", focus="#5a5a60")
+# Light values are sampled from the macOS app's own snapshot (QwenLocal --snapshot), including its purple accent.
+LIGHT = dict(bg="#ffffff", side="#f0f0f0", ink="#1d1d1f", faint="#808080", tertiary="#b8b8b8", line="#e0e0e0",
+             rule="#d9d9d9", soft="#f0f0f0", hover="#d6d6d6", button="#e4e4e4", chip="#f2f2f2",
+             accent="#8a4292", danger="#d12f2f", warn="#e08a10", codebg="#f7f7f7", codehead="#ececec",
+             tablehead="#f4f4f4", placeholder="#c0c0c0", focus="#c8c8c8")
+DARK = dict(bg="#1e1e1e", side="#2a2a2a", ink="#ececec", faint="#9a9a9a", tertiary="#666666", line="#3a3a3a",
+            rule="#3f3f3f", soft="#2f2f2f", hover="#454545", button="#363636", chip="#303030",
+            accent="#c07fd0", danger="#ff6b6b", warn="#f0a040", codebg="#252525", codehead="#2e2e2e",
+            tablehead="#2a2a2a", placeholder="#6a6a6a", focus="#5a5a5a")
 THEME = dict(LIGHT)
 ICON_FONT = "Segoe Fluent Icons"
 GLYPHS = dict(add="\uE710", close="\uE711", settings="\uE713", stop="\uE71A", link="\uE71B", search="\uE721",
@@ -38,6 +41,7 @@ def theme(app):
     palette = app.palette()
     for role in (QPalette.Link, QPalette.LinkVisited):
         palette.setColor(role, QColor(THEME["accent"]))
+    palette.setColor(QPalette.PlaceholderText, QColor(THEME["placeholder"]))
     app.setPalette(palette)
     return THEME
 
@@ -51,7 +55,17 @@ def glyph(name, color=None, px=16):
     font = QFont(ICON_FONT)
     font.setPixelSize(px * scale)
     paint.setFont(font)
-    if name == "stopfill":  # SF "stop.fill": a solid rounded square
+    if name == "pausecircle":  # SF "pause.circle"
+        paint.setRenderHint(QPainter.Antialiasing)
+        color = QColor(color or THEME["faint"])
+        size = px * scale
+        paint.setPen(QPen(color, size * .07))
+        paint.drawEllipse(QRectF(size * .1, size * .1, size * .8, size * .8))
+        paint.setPen(Qt.NoPen)
+        paint.setBrush(color)
+        for left in (.38, .54):
+            paint.drawRoundedRect(QRectF(size * left, size * .32, size * .08, size * .36), 1, 1)
+    elif name == "stopfill":  # SF "stop.fill": a solid rounded square
         paint.setRenderHint(QPainter.Antialiasing)
         paint.setPen(Qt.NoPen)
         paint.setBrush(QColor(color or THEME["faint"]))
@@ -107,6 +121,7 @@ class Disclosure(QWidget):
     def __init__(self, text, icon=None, badge=None):
         super().__init__()
         self.opened = False
+        self.chevron_color = THEME["tertiary"] if icon else THEME["faint"]
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         row = QHBoxLayout(self)
@@ -128,7 +143,7 @@ class Disclosure(QWidget):
         self.paint_chevron()
 
     def paint_chevron(self):
-        self.chevron.setPixmap(glyph("chevron_down" if self.opened else "chevron", THEME["tertiary"], 10))
+        self.chevron.setPixmap(glyph("chevron_down" if self.opened else "chevron", self.chevron_color, 10))
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
@@ -162,18 +177,31 @@ def polish(doc):
     for frame in doc.rootFrame().childFrames():
         if isinstance(frame, QTextTable):
             fmt = frame.format()
-            fmt.setBorder(1)
-            fmt.setBorderBrush(QColor(THEME["line"]))
-            fmt.setBorderStyle(QTextFrameFormat.BorderStyle_Solid)
+            fmt.setBorder(0)
             fmt.setBorderCollapse(True)
             fmt.setCellSpacing(0)
-            fmt.setCellPadding(6)
+            fmt.setCellPadding(0)
             frame.setFormat(fmt)
-            for column in range(frame.columns()):
-                cell = frame.cellAt(0, column)
-                head = cell.format()
-                head.setBackground(QColor(THEME["codehead"]))
-                cell.setFormat(head)
+            outer, rule = QColor(THEME["line"]), QColor(THEME["soft"])
+            rows, columns = frame.rows(), frame.columns()
+            for r in range(rows):
+                for col in range(columns):
+                    cell = frame.cellAt(r, col)
+                    cf = cell.format().toTableCellFormat()
+                    cf.setTopPadding(6)
+                    cf.setBottomPadding(6)
+                    cf.setLeftPadding(10)
+                    cf.setRightPadding(14)
+                    for side, width, brush in [("Top", 1 if r == 0 else 0, outer),
+                                               ("Bottom", 1, outer if r == rows - 1 else rule),
+                                               ("Left", 1 if col == 0 else 0, outer),
+                                               ("Right", 1 if col == columns - 1 else 0, outer)]:
+                        getattr(cf, f"set{side}Border")(width)
+                        getattr(cf, f"set{side}BorderBrush")(brush)
+                        getattr(cf, f"set{side}BorderStyle")(QTextFrameFormat.BorderStyle_Solid)
+                    if r == 0:
+                        cf.setBackground(QColor(THEME["tablehead"]))
+                    cell.setFormat(cf)
 
 
 def icon(size=256):
