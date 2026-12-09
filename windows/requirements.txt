@@ -1,4 +1,6 @@
 PySide6-Essentials==6.12.1
+beautifulsoup4==4.15.0
+truststore==0.10.5
 legacy-doc==0.2.1
 psutil==7.2.2
 pypdf==7.3.1
