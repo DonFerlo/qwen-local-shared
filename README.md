@@ -17,7 +17,7 @@ Apple Silicon Mac with **16 GB RAM**, tuned to actually be usable on that machin
 ## Quick start
 
 ```bash
-git clone <this repo URL> ~/qwenlocal          # must be this path
+git clone https://github.com/DonFerlo/qwen-local.git ~/qwenlocal          # must be this path
 brew install llama.cpp aria2                    # llama.cpp build 12977+ (Qwen4 support)
 ~/qwenlocal/scripts/download-model.sh           # 24.5 GB, resumable, verifies checksums
 ~/qwenlocal/app/scripts/bundle.sh               # builds + installs ~/Applications/Qwen Local.app

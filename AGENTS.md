@@ -22,7 +22,7 @@ benchmarked on an M2 with 16 GB RAM.
 ## Step 1: Clone to the right place
 
 ```bash
-git clone <this repo URL> ~/qwenlocal
+git clone https://github.com/DonFerlo/qwen-local.git ~/qwenlocal
 cd ~/qwenlocal
 ```
 
