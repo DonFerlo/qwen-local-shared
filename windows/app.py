@@ -10,15 +10,18 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QPoint, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QKeySequence, QPalette, QShortcut, QTextDocument
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QPalette, QShortcut, QTextDocument
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QPlainTextEdit, QFileDialog, QFrame, QHBoxLayout,
     QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from engine import DATA, DEFAULTS, EFFORT, HERE, Engine, Stream, read, request_body, save, tools, xml_calls
 from project import attachment, run_tool
 from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
-from widgets import Composer, Markdown, Settings, button, icon, muted, rendered_reply
+from urllib.parse import urlsplit
+
+from widgets import (THEME, Composer, Disclosure, Markdown, Settings, Spinner, button, glyph, glyph_label, icon,
+    muted, rendered_reply, sym, theme)
 
 
 def clear(layout):
@@ -46,11 +49,8 @@ def horizontal():
 
 
 def stylesheet(app):
-    dark = app.palette().color(QPalette.Window).lightness() < 128
-    bg, side, ink, faint, line, soft, hover = (
-        ("#202022", "#29292c", "#efeff1", "#aaaab2", "#454549", "#333336", "#414145") if dark else
-        ("#ffffff", "#f4f4f6", "#202023", "#696970", "#dedee3", "#eeeef1", "#e7e7ec"))
-    return f"""
+    c = theme(app)
+    return """
         QWidget {{font-family:'Segoe UI'; font-size:14px; color:{ink};}}
         QMainWindow, QWidget#main, QWidget#paper, QScrollArea, QTextBrowser {{background:{bg}; border:0;}}
         QFrame#side, QListWidget {{background:{side}; border:0;}}
@@ -58,25 +58,70 @@ def stylesheet(app):
         QPushButton {{background:transparent; border:0; padding:5px 8px; border-radius:6px;}}
         QPushButton:hover {{background:{hover};}}
         QPushButton:disabled {{color:{faint};}}
-        QPushButton#new {{background:{soft}; text-align:left; font-weight:600; padding:8px 10px;}}
-        QListWidget::item {{padding:5px 8px; border-radius:6px;}}
+        QPushButton#new {{background:{soft}; text-align:left; padding:8px 10px; border-radius:8px;}}
+        QPushButton#new:hover {{background:{hover};}}
+        QListWidget {{outline:0;}}
+        QListWidget::item {{padding:6px 8px; border-radius:6px;}}
         QListWidget::item:selected {{background:{hover}; color:{ink};}}
         QLabel#muted, QPushButton#subtle {{color:{faint}; font-size:12px;}}
+        QPushButton#subtle {{padding:3px 6px;}}
+        QLabel#tertiary {{color:{tertiary}; font-size:12px;}}
+        QLabel#disclosure, QLabel#phase {{color:{faint}; font-size:13px;}}
+        QLabel#reasoning {{color:{faint}; font-size:13px; border-left:2px solid {line}; padding-left:12px;}}
+        QLabel#error {{color:{danger};}}
         QLabel#heading {{font-size:26px; font-weight:600;}}
-        QLabel#star {{font-family:'Segoe UI Symbol'; font-size:42px; color:{faint};}}
+        QLabel#star {{font-family:'Segoe UI Symbol'; font-size:38px; color:{faint};}}
+        QLabel#subtitle {{color:{faint}; font-size:14px;}}
+        QLabel#failed {{color:{danger}; font-size:13px;}}
         QFrame#composer {{background:{bg}; border:1px solid {line}; border-radius:20px;}}
+        QFrame#composer[focused="true"] {{border-color:{focus};}}
         QTextEdit#draft {{background:transparent; border:0;}}
-        QPushButton#plus {{border-radius:14px; border:1px solid {line}; font-size:19px; padding:0;}}
-        QPushButton#send {{border-radius:15px; background:{ink}; color:{bg}; font-weight:600; font-size:18px; padding:0;}}
-        QPushButton#send:disabled {{background:{line}; color:{bg};}}
-        QPushButton#chip, QLabel#bubble {{background:{soft}; border-radius:12px; padding:7px 12px;}}
-        QComboBox#effort {{border:0; background:transparent; color:{faint}; padding:3px;}}
+        QPushButton#plus {{border-radius:14px; border:1px solid {line}; padding:0;}}
+        QPushButton#send {{border-radius:15px; background:{ink}; padding:0;}}
+        QPushButton#send:disabled {{background:{line};}}
+        QPushButton#effort {{color:{faint}; font-size:13px; padding:4px 8px;}}
+        QPushButton#chip {{background:{soft}; border-radius:12px; padding:4px 10px; font-size:12px;}}
+        QLabel#bubble {{background:{soft}; border-radius:18px; padding:10px 14px;}}
         QFrame#footer {{border-top:1px solid {line};}}
-        QFrame#codeblock {{background:{soft}; border:1px solid {line}; border-radius:10px;}}
+        QFrame#codeblock {{background:{codebg}; border:1px solid {line}; border-radius:10px;}}
+        QFrame#codehead {{background:{codehead}; border-top-left-radius:9px; border-top-right-radius:9px;}}
+        QLabel#codelang {{color:{faint}; font-size:12px; font-weight:600;}}
         QTextBrowser#code {{background:transparent; font-family:Consolas; font-size:13px;}}
+        QPlainTextEdit#toolout {{background:{codebg}; border:0; border-radius:8px; font-family:Consolas;
+                                font-size:12px; padding:4px;}}
+        QFrame#approval {{background:{bg}; border:1px solid {warn}; border-radius:14px;}}
+        QLabel#approvaltitle {{font-weight:600;}}
         QSplitter::handle {{width:1px; background:{line};}}
+        QScrollBar:vertical {{background:transparent; width:10px; margin:0;}}
+        QScrollBar::handle:vertical {{background:{line}; border-radius:3px; min-height:30px; margin:2px;}}
+        QScrollBar::handle:vertical:hover {{background:{tertiary};}}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0;}}
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background:transparent;}}
         QMenu {{padding:4px;}}
-    """
+    """.format(**c)
+
+
+EFFORT_ICON = {"off": "bolt", "low": "bulb", "high": "bulb", "xhigh": "bulb"}
+TOOL_ICON = dict(list_directory="folder", read_file="doc", search_files="search", write_file="edit",
+                 edit_file="edit", web_search="globe", read_page="link")
+
+
+def tool_label(name, args):
+    path = args.get("path") or "."
+    if name == "read_page":
+        url = urlsplit(str(args.get("url", "")))
+        return "Read " + ((url.netloc + url.path.rstrip("/")) or str(args.get("url", "page")))[:70]
+    return {"list_directory": f"Listed {path}", "read_file": f"Read {path}",
+            "search_files": f"Searched for “{args.get('query', '')}”",
+            "write_file": f"Wrote {path}", "edit_file": f"Edited {path}",
+            "web_search": f"Searched the web for “{args.get('query', '')}”"}.get(name, name.replace("_", " "))
+
+
+def thinking_label(m, streaming):
+    seconds = m.get("thinking_seconds")
+    if seconds is not None and not (streaming and not m["content"]):
+        return "Thought briefly" if seconds < 1 else f"Thought for {round(seconds)}s"
+    return "Thinking…" if streaming else "Thoughts"
 
 
 class Window(QMainWindow):
@@ -101,6 +146,7 @@ class Window(QMainWindow):
         self.pending, self.allowed = [], set()
         self.working = False
         self.epoch = ""
+        self.think_start = None
         self.focuser = None
         self.paused_apps = {}
         self.focus_state.connect(self.focus_status)
@@ -140,9 +186,12 @@ class Window(QMainWindow):
         new.setObjectName("new")
         new_row = QHBoxLayout(new)
         new_row.setContentsMargins(10, 5, 10, 5)
-        new_row.addWidget(QLabel("✎"))
+        new_row.setSpacing(8)
+        new_row.addWidget(glyph_label("edit", THEME["ink"], 15))
         new_row.addWidget(QLabel("New chat"), 1)
-        new_row.addWidget(muted("Ctrl N"))
+        shortcut = muted("Ctrl N")
+        shortcut.setObjectName("tertiary")
+        new_row.addWidget(shortcut)
         left.addWidget(new)
         self.list = QListWidget()
         self.list.itemSelectionChanged.connect(self.choose_chat)
@@ -151,16 +200,19 @@ class Window(QMainWindow):
         left.addWidget(self.list)
         footer = QFrame(objectName="footer")
         foot = QVBoxLayout(footer)
-        foot.setContentsMargins(3, 5, 0, 2)
-        foot.setSpacing(0)
+        foot.setContentsMargins(6, 8, 0, 2)
+        foot.setSpacing(2)
         row = horizontal()
-        self.dot = QLabel("●")
-        self.dot.setFixedWidth(12)
+        row.setSpacing(8)
+        self.dot = QLabel()
+        self.dot.setFixedSize(7, 7)
         self.status_label = muted("")
         self.status_label.setWordWrap(True)
         row.addWidget(self.dot)
         row.addWidget(self.status_label, 1)
-        options = QPushButton("⚙")
+        options = QPushButton()
+        options.setIcon(sym("settings", None, 15))
+        options.setFixedSize(28, 26)
         options.setAccessibleName("Settings and model controls")
         options.setToolTip("Settings and model controls")
         menu = QMenu(options)
@@ -171,8 +223,9 @@ class Window(QMainWindow):
         options.clicked.connect(lambda: menu.exec(options.mapToGlobal(QPoint(0, -menu.sizeHint().height()))))
         row.addWidget(options)
         foot.addLayout(row)
-        self.focus_btn = button("Ⅱ   Focus mode off", self.focus_menu)
+        self.focus_btn = button("Focus mode off", self.focus_menu)
         self.focus_btn.setObjectName("subtle")
+        self.focus_btn.setIcon(sym("pause", None, 14))
         foot.addWidget(self.focus_btn, 0, Qt.AlignLeft)
         left.addWidget(footer)
         split.addWidget(side)
@@ -197,11 +250,23 @@ class Window(QMainWindow):
         star = QLabel("✦", objectName="star")
         self.heading = plain()
         self.heading.setObjectName("heading")
-        self.subtitle = muted("")
-        self.subtitle.setWordWrap(True)
-        for w in [star, self.heading, self.subtitle]:
+        self.subtitle = plain()
+        self.subtitle.setObjectName("subtitle")
+        for w in [star, self.heading]:
             w.setAlignment(Qt.AlignCenter)
             v.addWidget(w)
+        status = horizontal()
+        status.setSpacing(8)
+        status.addStretch()
+        self.loading_spinner = Spinner()
+        status.addWidget(self.loading_spinner)
+        status.addWidget(self.subtitle)
+        status.addStretch()
+        v.addLayout(status)
+        self.hint = muted("The first load reads about 24 GB from disk and can take a minute.")
+        self.hint.setObjectName("tertiary")
+        self.hint.setAlignment(Qt.AlignCenter)
+        v.addWidget(self.hint)
         self.retry = button("Try again", self.restart)
         v.addWidget(self.retry, 0, Qt.AlignCenter)
         v.addStretch()
@@ -212,17 +277,20 @@ class Window(QMainWindow):
         paper = QWidget(objectName="paper")
         self.rows = QVBoxLayout(paper)
         self.rows.setAlignment(Qt.AlignTop)
-        self.rows.setContentsMargins(4, 14, 8, 8)
-        self.rows.setSpacing(16)
+        self.rows.setContentsMargins(4, 20, 14, 12)
+        self.rows.setSpacing(0)
         self.scroll.setWidget(paper)
         self.stack.addWidget(self.scroll)
         body.addWidget(self.stack, 1)
-        self.card = QFrame()
+        body.setSpacing(8)
+        self.card = QFrame(objectName="approval")
         self.card_layout = QVBoxLayout(self.card)
+        self.card_layout.setContentsMargins(14, 12, 14, 12)
+        self.card_layout.setSpacing(10)
         body.addWidget(self.card)
-        composer = QFrame(objectName="composer")
+        self.composer = composer = QFrame(objectName="composer")
         box = QVBoxLayout(composer)
-        box.setContentsMargins(14, 10, 12, 10)
+        box.setContentsMargins(14, 12, 12, 10)
         self.chips = horizontal()
         box.addLayout(self.chips)
         self.draft = Composer(objectName="draft")
@@ -231,22 +299,23 @@ class Window(QMainWindow):
         self.draft.setAcceptDrops(False)
         self.draft.submit.connect(self.send)
         self.draft.textChanged.connect(self.draft_changed)
+        self.draft.installEventFilter(self)
         box.addWidget(self.draft)
         controls = horizontal()
-        self.plus = QPushButton("+", objectName="plus")
+        controls.setSpacing(8)
+        self.plus = QPushButton(objectName="plus")
+        self.plus.setIcon(sym("add", THEME["ink"], 13))
         self.plus.setFixedSize(28, 28)
         self.plus.setToolTip("Attach files or connect a folder")
         self.plus.setAccessibleName("Attach files or connect a folder")
         self.plus.clicked.connect(self.plus_menu)
         controls.addWidget(self.plus)
-        self.effort = QComboBox(objectName="effort")
+        self.effort = button("", self.effort_menu, "How much the model thinks before answering. Instant is fastest.")
+        self.effort.setObjectName("effort")
         self.effort.setAccessibleName("Thinking level")
-        for key, value in EFFORT.items():
-            self.effort.addItem(value, key)
-        self.effort.currentIndexChanged.connect(self.change_effort)
         controls.addWidget(self.effort)
         controls.addStretch()
-        self.send_btn = button("↑", self.send_or_stop, "Send message")
+        self.send_btn = button("", self.send_or_stop, "Send message")
         self.send_btn.setObjectName("send")
         self.send_btn.setFixedSize(30, 30)
         controls.addWidget(self.send_btn)
@@ -281,7 +350,7 @@ class Window(QMainWindow):
             self.persist(self.chat)
         self.selected = cid
         self.draft.setPlainText(self.chat.get("draft", ""))
-        self.effort.setCurrentIndex(self.effort.findData(self.chat["effort"]))
+        self.show_effort()
         self.sidebar()
         self.refresh()
         self.draft.setFocus()
@@ -300,12 +369,15 @@ class Window(QMainWindow):
                 title = QListWidgetItem(group)
                 title.setFlags(Qt.NoItemFlags)
                 font = QFont(self.font())
-                font.setPointSize(9)
+                font.setPointSize(8)
                 font.setBold(True)
                 title.setFont(font)
+                title.setForeground(QColor(THEME["faint"]))
                 self.list.addItem(title)
                 last = group
-            item = QListWidgetItem(("▱  " if chat["folder"] else "") + chat["title"])
+            item = QListWidgetItem(chat["title"] if chat["messages"] else "New chat")
+            if chat["folder"]:
+                item.setIcon(sym("folder", None, 14))
             item.setData(Qt.UserRole, chat["id"])
             self.list.addItem(item)
             if chat["id"] == self.selected:
@@ -344,10 +416,31 @@ class Window(QMainWindow):
                 self.new_chat()
         self.sidebar()
 
-    def change_effort(self):
+    def show_effort(self):
+        key = self.chat["effort"]
+        self.effort.setText(EFFORT[key])
+        self.effort.setIcon(sym(EFFORT_ICON[key], None, 14))
+
+    def effort_menu(self):
+        menu = QMenu(self)
+        for key, label in EFFORT.items():
+            action = menu.addAction(label, lambda k=key: self.change_effort(k))
+            action.setCheckable(True)
+            action.setChecked(key == self.chat["effort"])
+        menu.exec(self.effort.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+
+    def change_effort(self, key):
         if self.selected:
-            self.chat["effort"] = self.effort.currentData()
+            self.chat["effort"] = key
             self.persist(self.chat)
+            self.show_effort()
+
+    def eventFilter(self, watched, event):
+        if watched is self.draft and event.type() in (event.Type.FocusIn, event.Type.FocusOut):
+            self.composer.setProperty("focused", event.type() == event.Type.FocusIn)
+            self.composer.style().unpolish(self.composer)
+            self.composer.style().polish(self.composer)
+        return super().eventFilter(watched, event)
 
     def draft_changed(self):
         if self.selected:
@@ -359,7 +452,7 @@ class Window(QMainWindow):
         if not self.selected:
             return
         own = self.active == self.selected
-        self.send_btn.setText("▪" if own else "↑")
+        self.send_btn.setIcon(sym("stopfill", THEME["bg"], 14) if own else sym("up", THEME["bg"], 14))
         self.send_btn.setAccessibleName("Stop generating" if own else "Send message")
         has_input = self.chat.get("draft", "").strip() or self.chat["files"]
         self.send_btn.setEnabled(own or (not self.active and self.state == "ready" and bool(has_input)))
@@ -367,11 +460,22 @@ class Window(QMainWindow):
 
     def model_status(self, state, message):
         self.state, self.status_text = state, message
-        self.status_label.setText(self.speed if state == "ready" and self.speed else message)
-        self.dot.setStyleSheet("color:" + {"ready":"#329957", "loading":"#d18a20", "failed":"#c94747"}[state])
+        self.status_label.setText(self.speed if state == "ready" and self.speed else
+                                  "Model failed to start" if state == "failed" else message)
+        self.status_label.setToolTip(message)
+        color = {"ready":"#34c759", "loading":"#ff9f0a", "failed":"#ff3b30"}[state]
+        self.dot.setStyleSheet(f"background:{color}; border-radius:3px;")
         subtitle = ("Qwen4 35B runs on this PC and searches the web when a question needs it."
                     if self.settings["web"] else "Private and offline. Qwen4 35B runs entirely on this PC.")
         self.subtitle.setText(subtitle if state == "ready" else message)
+        self.subtitle.setObjectName("failed" if state == "failed" else "subtitle")
+        self.subtitle.setWordWrap(state == "failed")
+        self.subtitle.setFixedWidth(min(520, self.subtitle.fontMetrics().horizontalAdvance(self.subtitle.text()) + 8)
+                                    if state == "failed" else self.subtitle.sizeHint().width())
+        self.subtitle.style().unpolish(self.subtitle)
+        self.subtitle.style().polish(self.subtitle)
+        self.loading_spinner.setVisible(state == "loading")
+        self.hint.setVisible(state == "loading")
         self.retry.setVisible(state == "failed")
         self.buttons()
 
@@ -379,13 +483,15 @@ class Window(QMainWindow):
         clear(self.chips)
         folder = self.chat["folder"]
         if folder:
-            chip = button("▱  " + Path(folder).name + "  ×", lambda: self.set_folder(""))
+            chip = button(Path(folder).name + "  ×", lambda: self.set_folder(""), folder)
             chip.setObjectName("chip")
+            chip.setIcon(sym("folder", THEME["accent"], 13))
             chip.setEnabled(self.active != self.selected)
             self.chips.addWidget(chip)
         for i, file in enumerate(self.chat["files"]):
             chip = button(file["name"] + "  ×", lambda checked=False, n=i: self.remove_file(n))
             chip.setObjectName("chip")
+            chip.setIcon(sym("doc", None, 13))
             chip.setToolTip(file["name"])
             self.chips.addWidget(chip)
         self.chips.addStretch()
@@ -453,71 +559,150 @@ class Window(QMainWindow):
         self.attachments()
         clear(self.rows)
         self.live = None
+        calls = {c["id"]: c for m in msgs for c in m.get("tool_calls", [])}
+        previous = None
         for i, m in enumerate(msgs):
             last = i == len(msgs)-1
+            if previous:
+                # Messages sit 18 px apart; tool steps tuck in 6 px from their neighbours, as on the Mac.
+                self.rows.addSpacing(18 if "user" in (previous, m["role"]) else 6)
+            previous = m["role"]
             if m["role"] == "user":
-                row = horizontal()
-                row.addStretch()
-                parts = [a["name"] for a in m.get("files", [])]
-                if m["content"]:
-                    parts.append(m["content"])
-                bubble = plain("\n".join(parts))
-                preferred = max((bubble.fontMetrics().horizontalAdvance(s[:500]) for s in bubble.text().splitlines()), default=0) + 32
-                bubble.setMaximumWidth(min(560, preferred))
-                bubble.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Fixed)
-                bubble.setObjectName("bubble")
-                row.addWidget(bubble, 0, Qt.AlignTop)
-                self.rows.addLayout(row)
-                for source in m.get("sources", []):
-                    link = button(source["title"][:90], lambda checked=False, url=source["url"]:
-                                  QDesktopServices.openUrl(QUrl(url)), source["url"])
-                    link.setObjectName("subtle")
-                    self.rows.addWidget(link, 0, Qt.AlignLeft)
+                self.user_row(m)
             elif m["role"] == "tool":
-                self.disclosure(m.get("name", "Tool result").replace("_", " "), m["content"])
+                self.tool_row(m, calls.get(m.get("tool_call_id")))
             else:
-                thought, reveal = self.disclosure("Thinking", m.get("thought", ""))
                 active = last and self.selected == self.active and self.stream is not None
-                if active and not m["content"]:
-                    reveal.setVisible(bool(m.get("thought")))
-                text = Markdown() if active else rendered_reply(m["content"])
-                if active:
-                    text.document().setMarkdown(m["content"], QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML)
-                text.setVisible(bool(m["content"]))
-                self.rows.addWidget(text)
-                if active:
-                    self.live = (thought, reveal, text)
+                self.assistant_row(m, active)
                 if last and not self.active:
+                    self.rows.addSpacing(6)
                     row = horizontal()
+                    row.setSpacing(6)
                     if m.get("stats"):
-                        row.addWidget(muted(m["stats"]))
-                    row.addWidget(button("↻  Regenerate", self.regenerate))
-                    row.addWidget(button("Copy", lambda checked=False, s=m["content"]: QApplication.clipboard().setText(s)))
+                        stats = muted(m["stats"])
+                        stats.setObjectName("tertiary")
+                        row.addWidget(stats)
+                        row.addSpacing(6)
+                    for label, glyph_name, fn in [
+                            ("Regenerate", "refresh", self.regenerate),
+                            ("Copy", "copy", lambda checked=False, s=m["content"]: QApplication.clipboard().setText(s))]:
+                        action = button(label, fn)
+                        action.setObjectName("subtle")
+                        action.setIcon(sym(glyph_name, None, 13))
+                        row.addWidget(action)
                     row.addStretch()
                     self.rows.addLayout(row)
-        self.phase_label = muted(self.phase if self.selected == self.active else "")
-        self.phase_label.setVisible(bool(self.phase_label.text()))
-        self.rows.addWidget(self.phase_label)
+        phase = QWidget()
+        row = QHBoxLayout(phase)
+        row.setContentsMargins(2, 14, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(Spinner())
+        self.phase_label = plain(self.phase if self.selected == self.active else "")
+        self.phase_label.setObjectName("phase")
+        row.addWidget(self.phase_label, 1)
+        phase.setVisible(bool(self.phase_label.text()))
+        self.phase_row = phase
+        self.rows.addWidget(phase)
         self.rows.addStretch(1)
         self.approval_card()
         self.model_status(self.state, self.status_text)
         self.scroll_down()
 
-    def disclosure(self, label, content):
-        toggle = QPushButton("›   " + label)
-        toggle.setObjectName("subtle")
-        toggle.setCheckable(True)
-        toggle.setVisible(bool(content))
-        value = plain(content)
-        value.setObjectName("muted")
-        value.hide()
-        def unfold(opened):
-            value.setVisible(opened)
-            toggle.setText(("⌄   " if opened else "›   ") + label)
-        toggle.toggled.connect(unfold)
+    def user_row(self, m):
+        column = QVBoxLayout()
+        column.setSpacing(6)
+        files = m.get("files", [])
+        if files:
+            chips = horizontal()
+            chips.setSpacing(6)
+            chips.addStretch()
+            for a in files:
+                chip = QPushButton(a["name"], objectName="chip")
+                chip.setIcon(sym("doc", None, 13))
+                chips.addWidget(chip)
+            column.addLayout(chips)
+        if m["content"]:
+            row = horizontal()
+            row.addStretch()
+            bubble = plain(m["content"])
+            preferred = max((bubble.fontMetrics().horizontalAdvance(s[:500]) for s in m["content"].splitlines()), default=0) + 32
+            bubble.setMaximumWidth(min(560, preferred))
+            bubble.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Fixed)
+            bubble.setObjectName("bubble")
+            row.addWidget(bubble, 0, Qt.AlignTop)
+            column.addLayout(row)
+        for source in m.get("sources", []):
+            row = horizontal()
+            row.addStretch()
+            title = source["title"] if len(source["title"]) <= 60 else source["title"][:59] + "…"
+            link = button(title, lambda checked=False, url=source["url"]: QDesktopServices.openUrl(QUrl(url)), source["url"])
+            link.setObjectName("chip")
+            link.setIcon(sym("warning" if source["kind"] == "Unread page" else "link", None, 13))
+            row.addWidget(link)
+            column.addLayout(row)
+        self.rows.addLayout(column)
+
+    def details(self, toggle, content):
+        """Add a disclosure row and the monospaced box it opens, capped at 260 px like the Mac app."""
         self.rows.addWidget(toggle, 0, Qt.AlignLeft)
-        self.rows.addWidget(value)
-        return toggle, value
+        box = QPlainTextEdit(objectName="toolout")
+        box.setReadOnly(True)
+        box.setPlainText(content)
+        lines = min(content.count("\n") + 2, 30)
+        box.setFixedHeight(min(260, box.fontMetrics().lineSpacing() * lines + 16))
+        box.hide()
+        toggle.toggled.connect(box.setVisible)
+        self.rows.addSpacing(4)
+        self.rows.addWidget(box)
+
+    def tool_row(self, m, call):
+        name = m.get("name", "")
+        try:
+            args = json.loads(call["function"]["arguments"]) if call else {}
+        except ValueError:
+            args = {}
+        failed = m["content"].startswith(("Error", "The user declined", "Cancelled"))
+        toggle = Disclosure(tool_label(name, args), TOOL_ICON.get(name, "settings"), "warning" if failed else None)
+        self.details(toggle, m["content"])
+
+    def assistant_row(self, m, active):
+        block = QWidget()
+        column = QVBoxLayout(block)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        thought = Disclosure(thinking_label(m, active))
+        thought.setVisible(bool(m.get("thought")))
+        reveal = plain(m.get("thought", ""))
+        reveal.setObjectName("reasoning")
+        reveal.setVisible(active and bool(m.get("thought")) and not m["content"])
+        # While a reply is thinking, its reasoning stays open until the answer starts, as on the Mac.
+        thought.toggled.connect(lambda opened: reveal.setVisible(opened or (active and not m["content"])))
+        thinking = QVBoxLayout()
+        thinking.setSpacing(6)
+        thinking.addWidget(thought, 0, Qt.AlignLeft)
+        thinking.addWidget(reveal)
+        column.addLayout(thinking)
+        if m.get("error") and not active:
+            row = horizontal()
+            row.setSpacing(8)
+            row.addWidget(glyph_label("warning", THEME["danger"], 14), 0, Qt.AlignTop)
+            error = plain(m["content"])
+            error.setObjectName("error")
+            row.addWidget(error, 1)
+            column.addLayout(row)
+            text = None
+        elif active:
+            text = Markdown()
+            text.show_markdown(m["content"])
+            text.setVisible(bool(m["content"]))
+            column.addWidget(text)
+        else:
+            text = rendered_reply(m["content"])
+            text.setVisible(bool(m["content"]))
+            column.addWidget(text)
+        self.rows.addWidget(block)
+        if active:
+            self.live = (thought, reveal, text)
 
     def scroll_down(self):
         bar = self.scroll.verticalScrollBar()
@@ -598,6 +783,7 @@ class Window(QMainWindow):
             self.finish()
             return
         self.pending = []
+        self.think_start = None
         self.phase = "Reading…"
         stream = Stream(self.engine, request_body(chat, self.settings))
         self.stream = stream
@@ -613,6 +799,12 @@ class Window(QMainWindow):
         msg = self.chats[self.active]["messages"][-1]
         msg["content"] += event["content"]
         msg["thought"] += event["thought"]
+        now = time.monotonic()
+        if event["thought"] and self.think_start is None and "thinking_seconds" not in msg:
+            self.think_start = now
+        if event["content"] and self.think_start is not None:
+            msg["thinking_seconds"] = now - self.think_start
+            self.think_start = None
         if event["content"]:
             self.phase = "Writing…"
         elif event["thought"]:
@@ -636,11 +828,13 @@ class Window(QMainWindow):
         msg = self.chat["messages"][-1]
         thought, reveal, text = self.live
         thought.setVisible(bool(msg.get("thought")))
+        thought.label.setText(thinking_label(msg, True))
         reveal.setText(msg.get("thought", ""))
-        reveal.setVisible(bool(msg.get("thought")) and (thought.isChecked() or not msg["content"]))
+        reveal.setVisible(bool(msg.get("thought")) and (thought.opened or not msg["content"]))
         text.setVisible(bool(msg["content"]))
-        text.document().setMarkdown(msg["content"], QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML)
+        text.show_markdown(msg["content"])
         self.phase_label.setText(self.phase)
+        self.phase_row.setVisible(bool(self.phase))
         if follow:
             self.scroll_down()
 
@@ -650,6 +844,9 @@ class Window(QMainWindow):
         self.stream = None
         chat = self.chats[self.active]
         msg = chat["messages"][-1]
+        if self.think_start is not None:
+            msg["thinking_seconds"] = time.monotonic() - self.think_start
+            self.think_start = None
         if error:
             if error == "stopped":
                 msg["stats"] = "Stopped"
@@ -694,10 +891,16 @@ class Window(QMainWindow):
             return
         fn = self.pending[0]["function"]
         args = json.loads(fn["arguments"])
-        self.card_layout.addWidget(plain(f"Allow {fn['name'].replace('_', ' ')} · {args.get('path', '')}?"))
-        preview = QTextEdit()
+        title = horizontal()
+        title.setSpacing(8)
+        title.addWidget(glyph_label("shield", THEME["warn"], 16))
+        summary = plain(f"Allow {fn['name'].replace('_', ' ')} · {args.get('path', '')}?")
+        summary.setObjectName("approvaltitle")
+        title.addWidget(summary, 1)
+        self.card_layout.addLayout(title)
+        preview = QPlainTextEdit(objectName="toolout")
         preview.setReadOnly(True)
-        preview.setMaximumHeight(160)
+        preview.setMaximumHeight(200)
         preview.setPlainText(args.get("content", "") if fn["name"] == "write_file" else
                              f"Remove\n{args.get('old_text', '')}\n\nReplace with\n{args.get('new_text', '')}")
         self.card_layout.addWidget(preview)
@@ -832,7 +1035,8 @@ class Window(QMainWindow):
             label = "Focus: pauses apps while answering"
         else:
             label = "Focus: no other apps paused"
-        self.focus_btn.setText("Ⅱ   " + label)
+        self.focus_btn.setText(label)
+        self.focus_btn.setIcon(sym("pause", THEME["accent"] if count else None, 14))
 
     def focus_menu(self):
         menu = QMenu(self)

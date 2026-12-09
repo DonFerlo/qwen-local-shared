@@ -4,14 +4,176 @@ from pathlib import Path
 
 import psutil
 from PySide6.QtCore import Qt, Signal, QSize, QTimer, QUrl, QPointF, QRectF
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter,
-                           QPainterPath, QPixmap, QRadialGradient, QTextDocument)
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
+                           QPalette, QPen, QPixmap, QRadialGradient, QTextCharFormat, QTextCursor, QTextDocument,
+                           QTextFrameFormat, QTextTable)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSpinBox,
     QSizePolicy, QTabWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 from engine import DATA, DEFAULTS, EFFORT
 from focus import desktop_apps
+
+
+# Colors and icons follow the macOS app: system-gray text, hairline borders, Segoe Fluent Icons in
+# place of SF Symbols. THEME starts light so widgets work before stylesheet() runs.
+LIGHT = dict(bg="#ffffff", side="#f4f4f6", ink="#202023", faint="#6e6e76", tertiary="#a2a2aa", line="#e2e2e7",
+             soft="#efeff2", hover="#e7e7ec", accent="#0a6cf0", danger="#d12f2f", warn="#e08a10",
+             codebg="#f7f7f9", codehead="#efeff2", focus="#c7c7cf")
+DARK = dict(bg="#202022", side="#29292c", ink="#efeff1", faint="#a8a8b0", tertiary="#74747c", line="#3c3c40",
+            soft="#333336", hover="#414145", accent="#4c9bff", danger="#ff6b6b", warn="#f0a040",
+            codebg="#27272a", codehead="#2f2f32", focus="#5a5a60")
+THEME = dict(LIGHT)
+ICON_FONT = "Segoe Fluent Icons"
+GLYPHS = dict(add="\uE710", close="\uE711", settings="\uE713", stop="\uE71A", link="\uE71B", search="\uE721",
+              refresh="\uE72C", up="\uE74A", pause="\uE769", chevron="\uE76C", chevron_down="\uE70D",
+              globe="\uE774", warning="\uE7BA", doc="\uE8A5", folder="\uE8B7", copy="\uE8C8", edit="\uE70F",
+              bolt="\uE945", bulb="\uEA80", shield="\uEA18")
+
+
+def theme(app):
+    dark = app.palette().color(QPalette.Window).lightness() < 128
+    THEME.clear()
+    THEME.update(DARK if dark else LIGHT)
+    palette = app.palette()
+    for role in (QPalette.Link, QPalette.LinkVisited):
+        palette.setColor(role, QColor(THEME["accent"]))
+    app.setPalette(palette)
+    return THEME
+
+
+def glyph(name, color=None, px=16):
+    scale = 2
+    pix = QPixmap(px * scale, px * scale)
+    pix.fill(Qt.transparent)
+    paint = QPainter(pix)
+    paint.setRenderHint(QPainter.TextAntialiasing)
+    font = QFont(ICON_FONT)
+    font.setPixelSize(px * scale)
+    paint.setFont(font)
+    if name == "stopfill":  # SF "stop.fill": a solid rounded square
+        paint.setRenderHint(QPainter.Antialiasing)
+        paint.setPen(Qt.NoPen)
+        paint.setBrush(QColor(color or THEME["faint"]))
+        side = px * scale * .62
+        paint.drawRoundedRect(QRectF((px * scale - side) / 2, (px * scale - side) / 2, side, side), side * .18, side * .18)
+    else:
+        paint.setPen(QColor(color or THEME["faint"]))
+        paint.drawText(pix.rect(), Qt.AlignCenter, GLYPHS[name])
+    paint.end()
+    pix.setDevicePixelRatio(scale)
+    return pix
+
+
+def sym(name, color=None, px=16):
+    return QIcon(glyph(name, color, px))
+
+
+def glyph_label(name, color=None, px=14):
+    label = QLabel()
+    label.setPixmap(glyph(name, color, px))
+    label.setFixedSize(px + 2, px + 2)
+    label.setAlignment(Qt.AlignCenter)
+    return label
+
+
+class Spinner(QWidget):
+    """A small circular activity indicator, like the macOS ProgressView."""
+    def __init__(self, size=14):
+        super().__init__()
+        self.setFixedSize(size, size)
+        self.angle = 0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(40)
+
+    def tick(self):
+        self.angle = (self.angle + 24) % 360
+        self.update()
+
+    def paintEvent(self, event):
+        paint = QPainter(self)
+        paint.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(THEME["faint"]), 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        paint.setPen(pen)
+        paint.drawArc(QRectF(1.5, 1.5, self.width() - 3, self.height() - 3), -self.angle * 16, 270 * 16)
+
+
+class Disclosure(QWidget):
+    """A clickable row that shows or hides details: a chevron, an optional icon, a label and a badge."""
+    toggled = Signal(bool)
+
+    def __init__(self, text, icon=None, badge=None):
+        super().__init__()
+        self.opened = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(6)
+        self.chevron = QLabel()
+        self.chevron.setFixedSize(12, 12)
+        if icon:
+            row.addWidget(glyph_label(icon, None, 14))
+        else:
+            row.addWidget(self.chevron)
+        self.label = QLabel(text, objectName="disclosure")
+        self.label.setTextFormat(Qt.PlainText)
+        row.addWidget(self.label)
+        if badge:
+            row.addWidget(glyph_label(badge, THEME["warn"], 12))
+        if icon:
+            row.addWidget(self.chevron)
+        self.paint_chevron()
+
+    def paint_chevron(self):
+        self.chevron.setPixmap(glyph("chevron_down" if self.opened else "chevron", THEME["tertiary"], 10))
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.opened = not self.opened
+            self.paint_chevron()
+            self.toggled.emit(self.opened)
+
+
+def polish(doc):
+    """Bring Qt's Markdown rendering closer to the macOS app: lighter headings, airy lines, hairline tables."""
+    doc.setIndentWidth(20)
+    sizes = {1: 15.5, 2: 13.5}
+    block = doc.begin()
+    while block.isValid():
+        cursor = QTextCursor(block)
+        fmt = block.blockFormat()
+        level = fmt.headingLevel()
+        if not cursor.currentTable():
+            fmt.setLineHeight(135, 1)  # proportional
+        if level:
+            fmt.setTopMargin(10)
+            fmt.setBottomMargin(4)
+        cursor.setBlockFormat(fmt)
+        if level:
+            cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+            heading = QTextCharFormat()
+            heading.setFontPointSize(sizes.get(level, 11.5))
+            heading.setFontWeight(QFont.DemiBold)
+            cursor.mergeCharFormat(heading)
+        block = block.next()
+    for frame in doc.rootFrame().childFrames():
+        if isinstance(frame, QTextTable):
+            fmt = frame.format()
+            fmt.setBorder(1)
+            fmt.setBorderBrush(QColor(THEME["line"]))
+            fmt.setBorderStyle(QTextFrameFormat.BorderStyle_Solid)
+            fmt.setBorderCollapse(True)
+            fmt.setCellSpacing(0)
+            fmt.setCellPadding(6)
+            frame.setFormat(fmt)
+            for column in range(frame.columns()):
+                cell = frame.cellAt(0, column)
+                head = cell.format()
+                head.setBackground(QColor(THEME["codehead"]))
+                cell.setFormat(head)
 
 
 def icon(size=256):
@@ -81,6 +243,10 @@ class Markdown(QTextBrowser):
         self.document().documentLayout().documentSizeChanged.connect(self.fit)
         self.setLineWrapMode(QTextEdit.WidgetWidth)
 
+    def show_markdown(self, text):
+        self.document().setMarkdown(text, QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML)
+        polish(self.document())
+
     def open_link(self, url):
         if url.scheme() in {"http", "https"}:
             QDesktopServices.openUrl(url)
@@ -106,10 +272,11 @@ def rendered_reply(text):
     widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
     layout = QVBoxLayout(widget)
     layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(10)
     def prose(value):
         if value.strip():
             view = Markdown()
-            view.document().setMarkdown(value, QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML)
+            view.show_markdown(value)
             layout.addWidget(view)
     offset = 0
     for match in re.finditer(r"(?ms)^ {0,3}(?P<fence>\x60{3,}|~{3,})(?P<lang>[^\n]*)\n(?P<body>.*?)^ {0,3}(?P=fence)[ \t]*$", text):
@@ -118,13 +285,23 @@ def rendered_reply(text):
         frame = QFrame(objectName="codeblock")
         frame.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         box = QVBoxLayout(frame)
-        head = QHBoxLayout()
-        head.addWidget(muted(match["lang"].strip() or "Code"))
+        box.setContentsMargins(1, 1, 1, 1)
+        box.setSpacing(0)
+        bar = QFrame(objectName="codehead")
+        head = QHBoxLayout(bar)
+        head.setContentsMargins(12, 3, 4, 3)
+        lang = muted(match["lang"].strip() or "Code")
+        lang.setObjectName("codelang")
+        head.addWidget(lang)
         head.addStretch()
-        head.addWidget(button("Copy", lambda checked=False, s=code: QApplication.clipboard().setText(s), "Copy code"))
-        box.addLayout(head)
+        copy = button("Copy", lambda checked=False, s=code: QApplication.clipboard().setText(s), "Copy code")
+        copy.setObjectName("subtle")
+        copy.setIcon(sym("copy", None, 13))
+        head.addWidget(copy)
+        box.addWidget(bar)
         body = Markdown()
         body.setObjectName("code")
+        body.document().setDocumentMargin(12)
         body.setPlainText(code)
         box.addWidget(body)
         layout.addWidget(frame)
