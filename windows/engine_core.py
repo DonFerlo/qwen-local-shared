@@ -143,11 +143,13 @@ def server_args(settings, model, port):
             "-a", "local", "-c", str(settings["context"]), "-t", str(settings["threads"]),
             "--parallel", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
             "--fit", "on", "--fit-target", str(settings["reserve"]), "--lazy-mode", "on",
-            # 2048-token batches read prompts about 4x faster on CUDA. The model is memory-mapped: after the
-            # first read it is as fast as copying it into RAM (620 vs 630 tok/s) and leaves about 10 GB more RAM
-            # free. A copy counts fully against Windows' commit limit, and with a small page file it failed to
-            # allocate at random.
-            "--load-mode", "mmap", "-b", "2048", "-ub", "2048"]
+            # 2048-token batches read prompts about 4x faster on CUDA. The model is copied into RAM: about 18 GB
+            # that stays put. Memory-mapped it grew to 25 GB over a long session (Windows keeps every page it
+            # touched, including the layers already copied to the GPU), until free RAM fell under 0.5 GB.
+            "--load-mode", "none", "-b", "2048", "-ub", "2048",
+            # The prompt cache keeps earlier conversation states in RAM so switching chats is quick. Its default
+            # 8 GB took the PC under 0.5 GB of free RAM in a long session; 2 GB still holds a long conversation.
+            "--cache-ram", "2048"]
     if settings["mtp"]:
         # Measured on the RTX 4060 with 96K context: drafting 2 tokens writes code 35% and edits 40% faster and
         # prose 10% slower; 3 tokens costs prose 17%. A q8_0 draft cache leaves room for the model's own layers.

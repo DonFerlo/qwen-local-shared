@@ -11,3 +11,4 @@ app/.build/
 bench/
 .venv/
 .DS_Store
+windows/evals/results/

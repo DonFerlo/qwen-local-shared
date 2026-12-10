@@ -69,43 +69,49 @@ class Host:
         try:
             full = load_settings() | settings
             model = "test-model" if TEST_SERVER else verified_model(full["directory"])
-            port = free_port()
-            args = server_args(full, model, port)
-            if TEST_SERVER:
-                args = [*TEST_SERVER, "--port", str(port)]
-            with self.lock:
-                if token != self.epoch:
-                    return
-                with (DATA / "server.log").open("w", encoding="utf-8") as log:
-                    self.proc = process = subprocess.Popen(
-                        args, stdout=log, stderr=subprocess.STDOUT,
-                        env={**os.environ, "LLAMA_API_KEY": self.key, "LLAMA_LOG_COLORS": "off"},
-                        creationflags=subprocess.CREATE_NO_WINDOW)
-                win32job.AssignProcessToJobObject(self.job, int(process._handle))
-            self.publish(message="Loading Qwen4 35B…", port=port)
-            ready = False
-            deadline = time.monotonic() + 600
-            low_memory_since = None
-            while process.poll() is None and token == self.epoch:
-                # Exclude reclaimable file cache. A brief dip during model loading is normal.
-                if psutil.virtual_memory().available < 512 * 1024**2:
-                    low_memory_since = low_memory_since or time.monotonic()
-                    if time.monotonic() - low_memory_since >= 5:
-                        process.terminate()
-                        process.wait()
-                        raise RuntimeError("The engine stopped because Windows is low on available RAM. "
-                                           "Close a memory-heavy app or reduce the context length, then retry.")
-                else:
-                    low_memory_since = None
-                if not ready:
-                    ready = healthy(port, self.key)
-                    if ready:
-                        self.publish(state="ready", message="Qwen4 35B · ready")
-                    elif time.monotonic() > deadline:
-                        process.terminate()
-                        process.wait()
-                        raise RuntimeError("The engine did not finish loading. See Settings → Model → Show engine log.")
-                time.sleep(.5)
+            for attempt in range(2):
+                port = free_port()
+                args = server_args(full, model, port)
+                if TEST_SERVER:
+                    args = [*TEST_SERVER, "--port", str(port)]
+                with self.lock:
+                    if token != self.epoch:
+                        return
+                    with (DATA / "server.log").open("w", encoding="utf-8") as log:
+                        self.proc = process = subprocess.Popen(
+                            args, stdout=log, stderr=subprocess.STDOUT,
+                            env={**os.environ, "LLAMA_API_KEY": self.key, "LLAMA_LOG_COLORS": "off"},
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+                    win32job.AssignProcessToJobObject(self.job, int(process._handle))
+                self.publish(message="Loading Qwen4 35B…", port=port)
+                ready = False
+                deadline = time.monotonic() + 600
+                low_memory_since = None
+                while process.poll() is None and token == self.epoch:
+                    # Exclude reclaimable file cache. A brief dip during model loading is normal.
+                    if psutil.virtual_memory().available < 512 * 1024**2:
+                        low_memory_since = low_memory_since or time.monotonic()
+                        if time.monotonic() - low_memory_since >= 5:
+                            process.terminate()
+                            process.wait()
+                            raise RuntimeError("The engine stopped because Windows is low on available RAM. "
+                                               "Close a memory-heavy app or reduce the context length, then retry.")
+                    else:
+                        low_memory_since = None
+                    if not ready:
+                        ready = healthy(port, self.key)
+                        if ready:
+                            self.publish(state="ready", message="Qwen4 35B · ready")
+                        elif time.monotonic() > deadline:
+                            process.terminate()
+                            process.wait()
+                            raise RuntimeError("The engine did not finish loading. See Settings → Model → Show engine log.")
+                    time.sleep(.5)
+                if token != self.epoch or ready or attempt:
+                    break
+                # A load can fail when Windows briefly lacks memory, e.g. right after another model exited.
+                self.publish(message="Loading failed; trying once more…")
+                time.sleep(3)
             if token == self.epoch:
                 raise RuntimeError("The engine stopped. Open Settings → Model → Engine log for details.")
         except Exception as exc:
