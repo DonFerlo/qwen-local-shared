@@ -50,6 +50,18 @@ The installer resumes interrupted downloads, verifies the repo's SHA-256 checksu
 green ready indicator. Chats and the engine log are in %LOCALAPPDATA%\QwenLocal.
 Press Ctrl+N for a new chat, Ctrl+, for settings, and Shift+Enter for a new line.
 
+#### qwen-local in the terminal
+
+The installer also adds a `qwen-local` command. Open a new terminal on the PC (in VS Code too, after
+restarting it), go to a project folder and type `qwen-local`. It works on the files in that folder with the
+same model as the app: it reads and searches files, edits them, and runs PowerShell commands such as your
+tests. It asks before every edit and command: answer `y`, `n`, or `a` to allow that kind of action for the
+rest of the session. If the folder has an `AGENTS.md` or `CLAUDE.md`, it follows it.
+
+Type `/help` for commands (`/clear`, `/compact`, `/think off|low|high|xhigh`, `/exit`). Enter sends,
+Alt+Enter adds a line, and Ctrl+C stops an answer or a running command. The app and `qwen-local` share one
+copy of the model, so both can be open at once; the model unloads about 10 seconds after the last one closes.
+
 ### macOS
 
 ```bash

@@ -49,6 +49,14 @@ if ($LASTEXITCODE) { throw 'The Windows engine could not start.' }
 & (Join-Path $PSScriptRoot 'download-model.ps1')
 & $python $app --make-icon
 if ($LASTEXITCODE) { throw 'The desktop runtime could not load.' }
+# The qwen-local terminal command: a small launcher in a folder on the user's PATH.
+$bin = Join-Path $env:LOCALAPPDATA 'QwenLocal\bin'
+& $python (Join-Path $PSScriptRoot 'make_launcher.py') $bin
+if ($LASTEXITCODE) { throw 'Could not create the qwen-local command.' }
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($userPath -split ';') -notcontains $bin) {
+    [Environment]::SetEnvironmentVariable('Path', (@($userPath, $bin) | Where-Object { $_ }) -join ';', 'User')
+}
 $shell = New-Object -ComObject WScript.Shell
 foreach ($directory in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('DesktopDirectory'))) {
     $shortcut = $shell.CreateShortcut((Join-Path $directory 'Qwen Local.lnk'))
@@ -59,4 +67,4 @@ foreach ($directory in @([Environment]::GetFolderPath('Programs'), [Environment]
     $shortcut.Description = 'Private offline chat with Qwen4 35B'
     $shortcut.Save()
 }
-Write-Output 'READY. Open Qwen Local from Start or the desktop.'
+Write-Output 'READY. Open Qwen Local from Start or the desktop, or type qwen-local in a new terminal.'
