@@ -1,173 +1,71 @@
 import datetime as dt
-import hashlib
 import http.client
 import json
 import os
-import re
-import secrets
-import shlex
 import socket
-import subprocess
-import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
 
-import win32job
-import psutil
 from PySide6.QtCore import QObject, Signal
 
+import engine_core
+from engine_core import (COMPACT_PROMPT, DATA, DEFAULTS, EFFORT, HERE, MODELS, OLD_MODEL_DIRS, OLD_PROMPTS,
+                         SERVER, read, sampling, save, verified_model)
 from project import SCHEMA
 from web_access import SCHEMA as WEB_SCHEMA
 
 
-HERE = Path(__file__).resolve().parent
-# 4-bit on Windows: on the RTX 4060 PC it scored 42/42 + 36/37 against 40/42 + 32/37 for UD-IQ2_XS, used half the
-# tokens, and writes faster (33 vs 31 tok/s) because the CPU decodes 4-bit experts faster than 2-bit ones.
-MODELS = HERE.parent / "models" / "UD-IQ4_XS"
-# Earlier default model folders; settings that still point at one get the current folder.
-OLD_MODEL_DIRS = (str(HERE.parent / "models" / "UD-IQ2_XS"),)
-SERVER = HERE / "runtime" / "llama-server.exe"
-DATA = Path(os.environ["LOCALAPPDATA"]) / "QwenLocal"
-DATA.mkdir(exist_ok=True, parents=True)
-EFFORT = {"off": "Instant", "low": "Think a little", "high": "Think", "xhigh": "Think hard"}
-# The first default prompt; settings that still hold it get the current one.
-OLD_PROMPTS = ("You are a helpful, direct assistant running locally on the user's PC. Answer the question that was "
-               "asked, completely and honestly. Use Markdown for formatting and fenced code blocks for code.",)
-# Scored on 44 checkable tasks (math, logic, format rules, code run against tests), two runs each: 41.5/44 and
-# 10% fewer tokens, against 40.5/44 for the first prompt.
-DEFAULTS = dict(prompt="You are a helpful, direct assistant running locally on the user's PC. "
-                "Answer the question that was asked, completely and honestly; if you are unsure, say so instead of "
-                "guessing. Follow format instructions exactly. For math, logic and counting, check your result "
-                "before answering. Use Markdown for formatting and fenced code blocks for code.",
-                effort="low", context=65536, threads=6, mtp=False, focus="Off", apps="",
-                focus_all=True, excluded="Code.exe\nCodex.exe\nTaskmgr.exe", auto_approve=False, web=True, auto_compact=True,
-                reserve=1024, extra="", directory=str(MODELS))
-
-
-def save(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
-        tmp = Path(stream.name)
-    try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def read(path, default):
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
-
-
-def verified_model(directory):
-    files = []
-    stamp = []
-    for line in (MODELS / "SHA256SUMS.txt").read_text().splitlines():
-        digest, filename = line.split()
-        path = Path(directory) / filename
-        if not path.is_file():
-            raise RuntimeError(f"Missing {filename}. Run windows/download-model.ps1.")
-        st = path.stat()
-        stamp.append([str(path.resolve()), st.st_size, st.st_mtime_ns, digest])
-        files.append((path, digest))
-    cache = DATA / "verified-model.json"
-    if read(cache, []) != stamp:
-        for path, digest in files:
-            with path.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                    raise ValueError(f"Model checksum mismatch in {path.name}.")
-        save(cache, stamp)
-    return files[0][0]
-
-
 class Engine(QObject):
+    """The app's handle on the shared engine host (engine_host.py), which owns llama-server."""
     status = Signal(str, str)
 
     def __init__(self):
         super().__init__()
-        self.proc = None
         self.lock = threading.Lock()
         self.epoch = 0
         self.port = 0
-        self.key = secrets.token_urlsafe(32)
-        # Windows releases the model even if the desktop app crashes.
-        self.job = win32job.CreateJobObject(None, "QwenLocal-" + uuid.uuid4().hex)
-        info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
-        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, info)
+        self.key = ""
 
     def stop(self):
         with self.lock:
             self.epoch += 1
-            if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
-                self.proc.wait(timeout=10)
-            self.proc = None
+        engine_core.unregister()
 
     def start(self, settings):
-        self.stop()
-        token = self.epoch
-        self.status.emit("loading", "Checking model files…")
-        threading.Thread(target=self._serve, args=(token, settings.copy()), daemon=True).start()
+        with self.lock:
+            self.epoch += 1
+            token = self.epoch
+        self.status.emit("loading", "Starting the engine…")
+        threading.Thread(target=self._watch, args=(token, settings.copy()), daemon=True).start()
 
-    def _serve(self, token, settings):
+    def _watch(self, token, settings):
+        current = lambda: token == self.epoch
         try:
-            model = verified_model(settings["directory"])
-            with self.lock:
-                if token != self.epoch:
+            state = engine_core.connect(settings, lambda s, m: current() and self.status.emit(s, m),
+                                        cancelled=lambda: not current())
+            self.port, self.key = state["port"], state["key"]
+            self.status.emit("ready", state["message"])
+            # Keep watching: the host may fail, be restarted by the CLI with other settings, or disappear.
+            while current():
+                time.sleep(1)
+                host = engine_core.host_state()
+                if not current():
                     return
-                with socket.socket() as sock:
-                    sock.bind(("127.0.0.1", 0))
-                    self.port = sock.getsockname()[1]
-                args = [str(SERVER), "-m", str(model), "--port", str(self.port),
-                        "-a", "local", "-c", str(settings["context"]), "-t", str(settings["threads"]),
-                        "--parallel", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
-                        "--fit", "on", "--fit-target", str(settings["reserve"]), "--lazy-mode", "on",
-                        # Reading the model into RAM (not mmap) and 2048-token batches read prompts
-                        # about 4x faster on CUDA (789 vs 183 tok/s) at the same writing speed.
-                        "--load-mode", "none", "-b", "2048", "-ub", "2048"]
-                if settings["mtp"]:
-                    args += ["--spec-type", "draft-mtp"]
-                args += shlex.split(settings["extra"])
-                args += ["--offline", "--no-ui", "--host", "127.0.0.1"]
-                with (DATA / "server.log").open("w", encoding="utf-8") as log:
-                    self.proc = process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
-                        env={**os.environ, "LLAMA_API_KEY": self.key, "LLAMA_LOG_COLORS":"off"},
-                        creationflags=subprocess.CREATE_NO_WINDOW)
-                try:
-                    win32job.AssignProcessToJobObject(self.job, int(process._handle))
-                except Exception:
-                    process.terminate()
-                    raise
-                self.status.emit("loading", "Loading Qwen4 35B…")
-            ready = False
-            deadline = time.monotonic() + 600
-            low_memory_since = None
-            while process.poll() is None and token == self.epoch:
-                # Exclude reclaimable file cache. A brief dip during model loading is normal.
-                if psutil.virtual_memory().available < 512 * 1024**2:
-                    low_memory_since = low_memory_since or time.monotonic()
-                    if time.monotonic() - low_memory_since >= 5:
-                        process.terminate()
-                        process.wait()
-                        raise RuntimeError("The engine stopped because Windows is low on available RAM. "
-                                           "Close a memory-heavy app or reduce the context length, then retry.")
-                else:
-                    low_memory_since = None
-                if not ready:
-                    ready = self.healthy()
-                    if ready:
-                        self.status.emit("ready", "Qwen4 35B · ready")
-                    elif time.monotonic() > deadline:
-                        process.terminate()
-                        process.wait()
-                        raise RuntimeError("The engine did not finish loading. See Settings → Model → Show engine log.")
-                time.sleep(.5)
-            if token == self.epoch:
-                raise RuntimeError("The engine stopped. Open Settings → Model → Engine log for details.")
+                if not host:
+                    raise RuntimeError("The engine stopped. Open Settings → Model → Engine log for details.")
+                if host["state"] != "ready" or host["port"] != self.port:
+                    self.status.emit(host["state"], host["message"])
+                    if host["state"] == "failed":
+                        return
+                    state = engine_core.connect(settings, lambda s, m: current() and self.status.emit(s, m),
+                                                cancelled=lambda: not current())
+                    self.port, self.key = state["port"], state["key"]
+                    if current():
+                        self.status.emit("ready", state["message"])
         except Exception as exc:
-            if token == self.epoch:
+            if current() and str(exc) != "cancelled":
                 self.status.emit("failed", str(exc))
 
     def healthy(self):
@@ -188,15 +86,6 @@ class Engine(QObject):
             conn.close()
 
 
-# Scored on the PC with an 18K-token chat holding 20 facts and 3 late corrections: this prompt kept 20/20 in
-# three runs; the first version dropped the user's formatting preference (19/20).
-COMPACT_PROMPT = ("Summarize our conversation so far so the summary can fully replace the earlier messages. Start "
-                  "with how the user wants you to respond (format, length, language, tone). Then preserve every "
-                  "concrete detail exactly: names, dates, times, numbers, prices, booking codes, file names, "
-                  "versions, URLs, decisions and their reasons, constraints, and open tasks. When something was "
-                  "changed or corrected later, keep only the newest value. Leave out general advice that could "
-                  "simply be given again. Include whatever still matters from any earlier summary. Write compact "
-                  "Markdown notes under headings, at most about 800 words, and add nothing new.")
 COMPACT_AT = .8  # share of the context window that triggers automatic compaction
 CHARS_PER_TOKEN = 3.2
 
@@ -288,13 +177,8 @@ def request_body(chat, settings):
     if messages and len(messages[0]["content"]) > budget:
         value = messages[0]["content"]
         messages[0]["content"] = value[:budget*3//4] + "\n[truncated]\n" + value[-budget//4:]
-    thinking = chat["effort"] != "off"
     body = dict(model="local", stream=True, stream_options={"include_usage": True}, return_progress=True,
-                messages=[{"role": "system", "content": prompt}, *messages],
-                chat_template_kwargs={"enable_thinking": thinking, "reasoning_effort": chat["effort"],
-                                      "preserve_thinking": False}, top_k=20, min_p=0, repeat_penalty=1,
-                temperature=1.0 if thinking else .7, top_p=.95 if thinking else .8,
-                presence_penalty=0 if thinking else 1.5)
+                messages=[{"role": "system", "content": prompt}, *messages], **sampling(chat["effort"]))
     if tools(chat, settings):
         body["tools"] = tools(chat, settings)
     return body
@@ -302,18 +186,7 @@ def request_body(chat, settings):
 
 def xml_calls(text):
     """Some templates leave Qwen's XML calls in the visible completion."""
-    calls = []
-    def convert(match):
-        body = match[1]
-        fn = re.search(r"<function=([^>\n]+)>", body)
-        if not fn or fn[1] not in {tool["function"]["name"] for tool in [*SCHEMA, *WEB_SCHEMA]}:
-            return match[0]
-        args = dict(re.findall(r"<parameter=([^>\n]+)>\n?(.*?)\n?</parameter>", body, re.S))
-        calls.append({"id":uuid.uuid4().hex, "type":"function",
-                      "function":{"name":fn[1], "arguments":json.dumps(args)}})
-        return ""
-    cleaned = re.sub(r"<tool_call>(.*?)</tool_call>", convert, text, flags=re.S)
-    return cleaned.strip(), calls
+    return engine_core.xml_calls(text, {tool["function"]["name"] for tool in [*SCHEMA, *WEB_SCHEMA]})
 
 
 class Stream(QObject):
