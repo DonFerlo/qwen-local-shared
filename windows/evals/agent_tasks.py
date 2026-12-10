@@ -686,9 +686,9 @@ from invoicing.lines import line_total
 from invoicing.invoice import invoice_total
 class T(unittest.TestCase):
     def test(self):
-        self.assertEqual(cent(2.675), 2.68)
-        self.assertEqual(cent(1.005), 1.01)
-        self.assertEqual(cent(2.674), 2.67)
+        self.assertEqual(float(cent(2.675)), 2.68)
+        self.assertEqual(float(cent(1.005)), 1.01)
+        self.assertEqual(float(cent(2.674)), 2.67)
         self.assertEqual(float(line_total(1.0, 1)), 1.22)
         self.assertEqual(float(line_total(10.25, 1, "reduced")), 11.22)
         self.assertEqual(float(invoice_total([(2.5, 1), (10.25, 1, "reduced")])), 14.27)
