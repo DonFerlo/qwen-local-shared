@@ -70,13 +70,10 @@ accepting edits automatically, plan mode, and bypassing all questions. In plan m
 shows a plan and asks whether to carry it out. When it asks to run a command, you can allow that kind of
 command for the project from then on; `/permissions` lists and removes those rules.
 
-**How it works.** Like Claude Code, it investigates before it changes anything: it finds code with `grep`
-and `glob`, reads only the parts of long files it needs, must read a file before editing it, reproduces bugs,
-fixes the root cause and runs the tests before reporting. Old tool output is cleared when the context fills.
-**Skills** are step-by-step methods it loads when a task matches (debugging, features, refactoring,
-exploring). Add your own as `SKILL.md` files in `.claude/skills/<name>/` or `.qwen/skills/<name>/` in a
-project, or in `%LOCALAPPDATA%\QwenLocal\skills\<name>\`; Claude's skill format works as is.
-`windows/evals/run_agent_eval.py` scores the agent on 24 coding tasks with the real model.
+**Scoring.** `windows/evals/run_agent_eval.py` scores the agent on 24 coding tasks with hidden tests, using
+the real model (`AGENT_DIR=<folder with another agent.py>` compares versions). A Claude Code-style rewrite
+(grep/glob tools, read-before-edit, skills, longer instructions) passed the same tasks but took 60% longer,
+so the simpler agent stays.
 
 **Commands.** `/effort off|low|high|max` sets how much it thinks, `/plan` toggles plan mode, `/init` writes
 an `AGENTS.md`, `/resume` reopens an earlier session (`qwen-local -c` continues the last one), `/model`,

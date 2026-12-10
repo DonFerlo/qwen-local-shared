@@ -101,9 +101,7 @@ class AgentTest(unittest.TestCase):
         perms = Permissions(self.folder, mode)
         perms.path = self.folder / ".perms.json"
         perms.rules = []
-        bot = Agent(self.folder, DEFAULTS | settings, self.server.port, "k", self.ui, perms)
-        bot.files.read_file("a.txt")  # as if the model had read it earlier; edits need a prior read
-        return bot
+        return Agent(self.folder, DEFAULTS | settings, self.server.port, "k", self.ui, perms)
 
     def test_reads_a_file_then_answers(self):
         bot = self.make([answer(calls=[("read_file", {"path": "a.txt"})]), answer("It says hello.")])
@@ -146,7 +144,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(calls, sum(m["role"] == "tool" for m in bot.messages))
 
     def test_step_limit(self):
-        script = [answer(calls=[("read_file", {"path": "a.txt", "offset": i + 1})]) for i in range(3)]
+        script = [answer(calls=[("read_file", {"path": "a.txt", "start_line": i + 1})]) for i in range(3)]
         bot = self.make(script)
         agent.MAX_STEPS, saved = 3, agent.MAX_STEPS
         try:
@@ -204,37 +202,6 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(bot.permissions.mode, "accept_edits")
         self.assertEqual((self.folder / "a.txt").read_text(), "bye\n")  # edited without asking after approval
         self.assertIn("edit_file", [t["function"]["name"] for t in self.server.bodies[2]["tools"]])
-
-    def test_edits_need_a_prior_read(self):
-        (self.folder / "b.txt").write_text("one\n")
-        edit = ("edit_file", {"path": "b.txt", "old_text": "one", "new_text": "two"})
-        bot = self.make([answer(calls=[edit]), answer(calls=[("read_file", {"path": "b.txt"})]), answer(calls=[edit]),
-                         answer("Done.")], mode="bypass")
-        bot.turn("Change b")
-        self.assertIn("has not been read yet", bot.messages[2]["content"])
-        self.assertEqual((self.folder / "b.txt").read_text(), "two\n")
-
-    def test_skills_are_listed_and_loaded(self):
-        skill_dir = self.folder / ".claude" / "skills" / "deploy"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("---\nname: deploy\ndescription: Use when deploying.\n---\nStep 1: ship it.")
-        bot = self.make([answer(calls=[("skill", {"name": "deploy"})]), answer("ok")])
-        bot.turn("deploy please")
-        prompt = self.server.bodies[0]["messages"][0]["content"]
-        self.assertIn("- deploy: Use when deploying.", prompt)
-        self.assertIn("- debugging:", prompt)  # built in
-        self.assertEqual(bot.messages[2]["content"], "Step 1: ship it.")
-
-    def test_old_tool_results_are_cleared_when_the_context_fills(self):
-        for n in range(8):
-            (self.folder / f"big{n}.txt").write_text("x" * 3000)
-        script = [answer(calls=[("read_file", {"path": f"big{n}.txt"})], prompt_tokens=10) for n in range(8)] + [answer(calls=[("read_file", {"path": "a.txt"})], prompt_tokens=60000), answer("Done.")]
-        bot = self.make(script, mode="bypass")
-        bot.turn("read a lot")
-        results = [m["content"] for m in bot.messages if m["role"] == "tool"]
-        self.assertEqual(results[:3], [agent.CLEARED] * 3)
-        self.assertTrue(all(r != agent.CLEARED for r in results[3:]))
-        self.assertTrue(any(x[0] == "notice" and "Cleared 3" in x[1] for x in self.ui.log))
 
     def test_keep_planning_returns_feedback(self):
         plan = ("exit_plan_mode", {"plan": "1. Do it"})

@@ -60,8 +60,7 @@ def short(text, width=80):
 
 
 TITLES = {"read_file": "Read", "list_directory": "List", "search_files": "Search", "write_file": "Write",
-          "edit_file": "Update", "run_command": "Bash", "todo_write": "Update Todos", "exit_plan_mode": "Plan",
-          "grep": "Search", "glob": "Search", "skill": "Skill"}
+          "edit_file": "Update", "run_command": "Bash", "todo_write": "Update Todos", "exit_plan_mode": "Plan"}
 
 
 def call_title(name, args):
@@ -71,12 +70,7 @@ def call_title(name, args):
               "write_file": args.get("path"), "edit_file": args.get("path"),
               "run_command": short(args.get("command", ""), 100),
               "search_files": f'pattern: "{short(args.get("query", ""), 40)}"'
-                              + (f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else ""),
-              "grep": f'pattern: "{short(args.get("pattern", ""), 40)}"'
-                      + (f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else "")
-                      + (f', glob: "{args["glob"]}"' if args.get("glob") else ""),
-              "glob": f'pattern: "{short(args.get("pattern", ""), 40)}"',
-              "skill": args.get("name"),
+                              + (f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else "")
               }.get(name)
     if detail:
         title.append(f"({detail})")
@@ -127,14 +121,7 @@ def tool_result(name, args, result, ok, before=None, after=None):
     if not ok and name != "run_command":
         return elbow(short(result, 200), "red")
     if name == "read_file":
-        return elbow(f"Read {plural(sum(1 for l in result.splitlines() if not l.startswith('[showing')), 'line')}")
-    if name == "grep":
-        count = 0 if result == "No matches." else sum(1 for l in result.splitlines() if not l.startswith(("[", "--")))
-        return elbow(f"Found {plural(count, 'file' if args.get('output') == 'files' else 'line')}")
-    if name == "glob":
-        return elbow(f"Found {plural(0 if result == 'No files match.' else len(result.splitlines()), 'file')}")
-    if name == "skill":
-        return elbow(f"Loaded the {args.get('name')} skill")
+        return elbow(f"Read {plural(len(result.splitlines()), 'line')}")
     if name == "list_directory":
         return elbow(f"Listed {plural(0 if result == '(empty)' else len(result.splitlines()), 'path')}")
     if name == "search_files":
