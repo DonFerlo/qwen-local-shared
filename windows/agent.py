@@ -1,8 +1,10 @@
 """The qwen-local agent: conversation, tool loop and tools. No terminal code, so it can be tested with a fake server."""
 import base64
 import datetime as dt
+import functools
 import http.client
 import json
+import os
 import queue
 import socket
 import subprocess
@@ -137,6 +139,38 @@ def cap(text):
     return text[:HEAD] + f"\n[... {len(text) - HEAD - TAIL} characters omitted ...]\n" + text[-TAIL:]
 
 
+@functools.lru_cache(maxsize=1)
+def main_python():
+    """Folders of the PC's main Python (the one `py` starts), or [] when there is none."""
+    try:
+        exe = subprocess.run(["py", "-c", "import sys; print(sys.executable)"], capture_output=True, text=True,
+                             timeout=15, creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    home = Path(exe).parent if exe else None
+    return [str(home), str(home / "Scripts")] if home and (home / "python.exe").is_file() else []
+
+
+def command_env(folder):
+    """The environment for the model's commands. Other programs' virtual environments are dropped from PATH and the
+    main Python goes first: Hermes puts its own venv early on PATH, so `pip install` would otherwise change Hermes."""
+    env = dict(os.environ)
+    for name in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
+        env.pop(name, None)
+    folder = Path(folder).resolve()
+    kept = []
+    for entry in env.get("PATH", "").split(os.pathsep):
+        try:
+            path = Path(entry)
+            foreign_venv = bool(entry) and (path.parent / "pyvenv.cfg").is_file() and not path.resolve().is_relative_to(folder)
+        except OSError:
+            foreign_venv = False
+        if not foreign_venv:
+            kept.append(entry)
+    env["PATH"] = os.pathsep.join(main_python() + kept)
+    return env
+
+
 def run_command(folder, command, timeout=120, tick=lambda: None):
     """Run a PowerShell command in folder. A KeyboardInterrupt (Ctrl+C, or Esc via tick) kills it and propagates."""
     timeout = max(1, min(600, int(timeout or 120)))
@@ -144,7 +178,7 @@ def run_command(folder, command, timeout=120, tick=lambda: None):
               "$OutputEncoding=[Text.Encoding]::UTF8\n" + command)
     encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     proc = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                             "-EncodedCommand", encoded], cwd=folder, stdin=subprocess.DEVNULL,
+                             "-EncodedCommand", encoded], cwd=folder, env=command_env(folder), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
     chunks = []

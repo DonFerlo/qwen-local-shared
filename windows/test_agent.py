@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -242,6 +243,28 @@ class CommandTest(unittest.TestCase):
         out = run_command(tempfile.gettempdir(), "Start-Sleep 30", timeout=1)
         self.assertLess(time.monotonic() - start, 10)
         self.assertIn("timed out after 1 s", out)
+
+    def test_other_virtual_environments_are_left_out(self):
+        root = Path(tempfile.mkdtemp())
+        other, own = root / "other" / "venv", root / "project" / ".venv"
+        for venv in (other, own):
+            (venv / "Scripts").mkdir(parents=True)
+            (venv / "pyvenv.cfg").write_text("home = x\n")
+        path = os.pathsep.join([str(other / "Scripts"), str(own / "Scripts"), r"C:\Windows"])
+        with unittest.mock.patch.dict(os.environ, {"PATH": path, "VIRTUAL_ENV": str(other)}):
+            env = agent.command_env(root / "project")
+        entries = env["PATH"].split(os.pathsep)
+        self.assertNotIn(str(other / "Scripts"), entries)
+        self.assertIn(str(own / "Scripts"), entries)
+        self.assertIn(r"C:\Windows", entries)
+        self.assertNotIn("VIRTUAL_ENV", env)
+        self.assertEqual(entries[:len(agent.main_python())], agent.main_python())
+
+    def test_python_is_the_main_python(self):
+        out = run_command(tempfile.mkdtemp(), "python -c 'import sys; print(sys.prefix)'; pip --version")
+        self.assertTrue(out.endswith("[exit code 0]"), out)
+        self.assertNotIn("hermes", out.lower())
+        self.assertEqual(out.lower().count(Path(agent.main_python()[0]).name.lower()), 2, out)
 
     def test_long_output_is_capped(self):
         out = run_command(tempfile.gettempdir(), "1..20000 | % { 'line ' + $_ }")
