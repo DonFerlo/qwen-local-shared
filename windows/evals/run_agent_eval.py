@@ -1,6 +1,6 @@
 """Score the qwen-local agent on evals/agent_tasks.py with the real model.
 
-Usage: python evals/run_agent_eval.py LABEL [--only a,b] [--effort low] [--repeat N]
+Usage: python evals/run_agent_eval.py LABEL [--suite made|real] [--only a,b] [--effort low] [--repeat N]
 Writes one JSON line per task run to evals/results/LABEL.jsonl and prints a summary.
 """
 import argparse
@@ -23,6 +23,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 import engine_core  # noqa: E402
 from agent import Agent, UI  # noqa: E402
 from agent_tasks import TASKS  # noqa: E402
+from real_tasks import TASKS as REAL_TASKS  # noqa: E402
 from permissions import Permissions  # noqa: E402
 
 LIMIT = 900  # seconds per task
@@ -78,6 +79,8 @@ def run_task(spec, state, settings):
             path = folder / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
+        if spec.get("setup"):
+            spec["setup"](folder)
         ui = Recorder(time.monotonic() + spec.get("limit", LIMIT))
         perms = Permissions(folder, "bypass")
         perms.path = folder.parent / f"{folder.name}.perms.json"
@@ -122,6 +125,8 @@ def main():
     parser.add_argument("--only", default="")
     parser.add_argument("--effort", default=None)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--suite", choices=["made", "real"], default="made",
+                        help="made: evals/agent_tasks.py; real: real bug fixes from evals/real_tasks.json")
     args = parser.parse_args()
     threading.Thread(target=watch_memory, daemon=True).start()
     settings = engine_core.load_settings()
@@ -133,7 +138,7 @@ def main():
     rows = []
     try:
         for _ in range(args.repeat):
-            for spec in TASKS:
+            for spec in (REAL_TASKS if args.suite == "real" else TASKS):
                 if args.only and spec["name"] not in args.only.split(","):
                     continue
                 for attempt in range(3):

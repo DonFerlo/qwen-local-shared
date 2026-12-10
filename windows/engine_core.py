@@ -147,9 +147,12 @@ def server_args(settings, model, port):
             # that stays put. Memory-mapped it grew to 25 GB over a long session (Windows keeps every page it
             # touched, including the layers already copied to the GPU), until free RAM fell under 0.5 GB.
             "--load-mode", "none", "-b", "2048", "-ub", "2048",
-            # The prompt cache keeps earlier conversation states in RAM so switching chats is quick. Its default
-            # 8 GB took the PC under 0.5 GB of free RAM in a long session; 2 GB still holds a long conversation.
-            "--cache-ram", "2048"]
+            # RAM the server adds on top of the model during a session. The prompt cache keeps earlier
+            # conversation states so switching chats is quick, and context checkpoints (68 MB each for this
+            # model) let it rewind without re-reading the prompt. The defaults, 8 GB and 32 checkpoints, took the
+            # PC under 0.5 GB of free RAM in long sessions; with Discord and a browser open even 2 GB and 32 did.
+            # Now at most about 1.6 GB; the cost is re-reading a long chat (about 20 s) after switching chats.
+            "--cache-ram", "1024", "--ctx-checkpoints", "8"]
     if settings["mtp"]:
         # Measured on the RTX 4060 with 96K context: drafting 2 tokens writes code 35% and edits 40% faster and
         # prose 10% slower; 3 tokens costs prose 17%. A q8_0 draft cache leaves room for the model's own layers.

@@ -16,7 +16,7 @@ class CoreTest(unittest.TestCase):
         args = server_args(DEFAULTS, "model.gguf", 1234)
         joined = " ".join(args)
         for flag in ("--load-mode none", "-ub 2048", "-b 2048", "-fa on", "-ctk q8_0", "-ctv q8_0", "-c 98304",
-                     "--fit-target 512", "--cache-ram 2048", "--spec-type draft-mtp --spec-draft-n-max 2 -ctkd q8_0 -ctvd q8_0",
+                     "--fit-target 512", "--cache-ram 1024 --ctx-checkpoints 8", "--spec-type draft-mtp --spec-draft-n-max 2 -ctkd q8_0 -ctvd q8_0",
                      "--port 1234", "--host 127.0.0.1"):
             self.assertIn(flag, joined)
         self.assertNotIn("draft-mtp", " ".join(server_args(DEFAULTS | {"mtp": False}, "m", 1)))
