@@ -113,10 +113,10 @@ def char_budget(settings, prompt):
 def needs_compaction(chat, settings):
     """True when the next request would fill most of the context or would have to drop old turns to fit."""
     body = request_body(chat, settings | {"context": 10**9})  # untrimmed: request_body would drop turns to fit
-    size = len(json.dumps(body["messages"][1:], ensure_ascii=False))
+    size = engine_core.sized(body["messages"][1:])
     last = next((m for m in reversed(visible(chat)) if m["role"] == "user"), None)
     measured = next((m["context_tokens"] for m in reversed(visible(chat)) if m.get("context_tokens")), None)
-    tokens = (measured + int(len(json.dumps(last, ensure_ascii=False)) / CHARS_PER_TOKEN) if measured is not None and last
+    tokens = (measured + int(engine_core.sized(last) / CHARS_PER_TOKEN) if measured is not None and last
               else int(size / CHARS_PER_TOKEN))
     return tokens > COMPACT_AT * settings["context"] or size > .9 * char_budget(settings, body["messages"][0]["content"])
 
@@ -127,7 +127,7 @@ def estimate_tokens(chat, settings, extra=""):
     if measured is not None:
         return measured + int(len(extra) / CHARS_PER_TOKEN)
     body = request_body(chat, settings)
-    size = len(json.dumps(body["messages"], ensure_ascii=False)) + len(json.dumps(body.get("tools", [])))
+    size = engine_core.sized(body["messages"]) + len(json.dumps(body.get("tools", [])))
     return int((size + len(extra)) / CHARS_PER_TOKEN)
 
 
@@ -161,20 +161,21 @@ def request_body(chat, settings):
         msg = {k: m[k] for k in ("role", "content", "tool_calls", "tool_call_id") if k in m}
         if msg["role"] == "user":
             turns.append([])
-            files = [f"[File: {a['name']}]\n{a['content']}\n[End file]" for a in m.get("files", [])]
+            files = [f"[File: {a['name']}]\n{a['content']}\n[End file]" for a in m.get("files", []) if not a.get("image")]
+            images = [a["image"] for a in m.get("files", []) if a.get("image")]
             sources = m.get("sources", [])
             allowance = max(1200, settings["context"] // max(1, len(sources)))
             references = [f"{s['kind']}: {s['title']}\nURL: {s['url']}\n{s['text'][:allowance]}" for s in sources]
             if references:
                 files.append("[Web sources]\n" + "\n\n".join(references) + "\n[End web sources]")
-            msg["content"] = "\n\n".join([*files, msg["content"]])
+            msg["content"] = engine_core.with_images("\n\n".join([*files, msg["content"]]), images)
         if turns:
             turns[-1].append(msg)
     budget = char_budget(settings, prompt)
-    while len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False)) > budget:
+    while len(turns) > 1 and engine_core.sized(turns) > budget:
         turns.pop(0)
     messages = [m for turn in turns for m in turn]
-    if messages and len(messages[0]["content"]) > budget:
+    if messages and isinstance(messages[0]["content"], str) and len(messages[0]["content"]) > budget:
         value = messages[0]["content"]
         messages[0]["content"] = value[:budget*3//4] + "\n[truncated]\n" + value[-budget//4:]
     body = dict(model="local", stream=True, stream_options={"include_usage": True}, return_progress=True,

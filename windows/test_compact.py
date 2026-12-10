@@ -30,6 +30,27 @@ class BodyTest(unittest.TestCase):
         self.assertEqual([m["content"] for m in body["messages"][1:]], ["q1", "a1", COMPACT_PROMPT])
         self.assertFalse(body["chat_template_kwargs"]["enable_thinking"])
 
+    def test_attached_images_become_image_parts(self):
+        from PySide6.QtGui import QColor, QImage
+        image = QImage(3000, 1500, QImage.Format_RGB32)
+        image.fill(QColor("red"))
+        folder = Path(tempfile.mkdtemp())
+        image.save(str(folder / "shot.png"))
+        attached = app.attachment(folder / "shot.png")
+        self.assertTrue(attached["image"].startswith("data:image/png;base64,"))
+        scaled = QImage()
+        import base64
+        scaled.loadFromData(base64.b64decode(attached["image"].split(",", 1)[1]))
+        self.assertEqual((scaled.width(), scaled.height()), (1280, 640))
+        chat = dict(folder="", effort="low", messages=[
+            dict(role="user", content="what is this", files=[attached, dict(name="a.txt", content="hello")])])
+        content = request_body(chat, DEFAULTS)["messages"][1]["content"]
+        self.assertEqual(content[0]["type"], "text")
+        self.assertIn("[File: a.txt]\nhello", content[0]["text"])
+        self.assertTrue(content[0]["text"].endswith("what is this"))
+        self.assertEqual(content[1]["image_url"]["url"], attached["image"])
+        self.assertLess(estimate_tokens(chat, DEFAULTS), 4000)
+
     def test_estimate_prefers_measured_tokens(self):
         chat = dict(folder="", effort="low", messages=[*turn("q", "a", context_tokens=5000)])
         self.assertEqual(estimate_tokens(chat, DEFAULTS, "x" * 320), 5100)

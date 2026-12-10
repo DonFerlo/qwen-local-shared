@@ -10,6 +10,8 @@ from legacy_doc import extract_text
 from pypdf import PdfReader
 from striprtf.striprtf import rtf_to_text
 
+from images import IMAGE_EXTS, image_data
+
 
 SKIP = {".git", ".build", "build", "dist", "node_modules", ".venv", "venv",
         "__pycache__", ".cache", "target", "DerivedData", "Pods", ".gradle", ".next"}
@@ -30,6 +32,8 @@ def decode(data):
 def attachment(path):
     path = Path(path)
     ext = path.suffix.lower()
+    if ext in IMAGE_EXTS:
+        return {"name": path.name, "content": "", "image": image_data(path), "truncated": False}
     if ext == ".pdf":
         sections = []
         size = 0

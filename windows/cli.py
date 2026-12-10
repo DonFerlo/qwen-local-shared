@@ -20,6 +20,7 @@ from rich.text import Text
 
 import engine_core
 import render
+from images import IMAGE_EXTS, clipboard_image, image_data
 import sessions
 import tui
 from agent import INIT_PROMPT, Agent, Interrupted, UI, run_command
@@ -39,7 +40,8 @@ COMMANDS = [("/help", "show commands and keys"), ("/clear", "start a new convers
 VERBS = ("Thinking", "Pondering", "Working", "Computing", "Reasoning", "Cooking", "Brewing", "Crunching",
          "Mulling", "Tinkering", "Churning", "Considering")
 KEYS = """Keys: Enter sends · Alt+Enter new line · Shift+Tab cycles modes · Esc or Ctrl+C stops an answer
-      @path attaches a file · !command runs a command yourself · Ctrl+C twice or /exit quits"""
+      @path attaches a file or image · Alt+V pastes an image · !command runs a command yourself
+      Ctrl+C twice or /exit quits"""
 
 
 class Spinner:
@@ -231,13 +233,21 @@ class PrintUI(UI):
         return "keep", "Non-interactive mode: stop here."
 
 
-def attach_files(text, folder, console):
-    """Expand @path mentions into attached file contents."""
-    attached = []
+def attach_files(text, folder, console, images=()):
+    """Expand @path mentions into attached file contents; images (and pasted ones) become image parts."""
+    attached, images = [], list(images)
     for match in re.finditer(r"(?<!\S)@([^\s]+)", text):
         rel = match[1].rstrip(".,;:!?)")
         path = (folder / rel).resolve()
-        if path.is_file() and path.is_relative_to(folder):
+        if path.is_file() and path.is_relative_to(folder) and path.suffix.lower() in IMAGE_EXTS:
+            try:
+                images.append(image_data(path))
+            except ValueError as exc:
+                console.print(Text(f"  {rel}: {exc}", style="red"))
+                continue
+            console.print(render.bulleted(Text.assemble(("Read", "bold"), f"({rel})"), "green"))
+            console.print(render.elbow("Attached image"))
+        elif path.is_file() and path.is_relative_to(folder):
             try:
                 content = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -245,7 +255,7 @@ def attach_files(text, folder, console):
             attached.append(f"[File: {rel}]\n{content[:60000]}\n[End file]")
             console.print(render.bulleted(Text.assemble(("Read", "bold"), f"({rel})"), "green"))
             console.print(render.elbow(f"Read {render.plural(len(content.splitlines()), 'line')}"))
-    return "\n\n".join([*attached, text]) if attached else text
+    return engine_core.with_images("\n\n".join([*attached, text]) if attached else text, images)
 
 
 def footer(bot, ui, settings):
@@ -302,8 +312,20 @@ def run(argv=None):
     def cycle():
         bot.permissions.cycle()
 
+    pasted = []
+
+    def paste_image():
+        try:
+            image = clipboard_image()
+        except Exception:
+            image = None
+        if image is None:
+            return None
+        pasted.append(image_data(image))
+        return f"[Image #{len(pasted)}]"
+
     session = tui.make_session(DATA / "cli-history", tui.Completions(folder, COMMANDS),
-                               lambda: footer(bot, ui, settings), cycle)
+                               lambda: footer(bot, ui, settings), cycle, paste_image)
     interrupts, pending = 0, ""
     while True:
         try:
@@ -341,8 +363,9 @@ def run(argv=None):
             except RuntimeError as exc:
                 console.print(Text(f"The model could not start: {exc}", style="red"))
                 continue
-        message = attach_files(pending + text, folder, console)
+        message = attach_files(pending + text, folder, console, pasted)
         pending = ""
+        pasted.clear()
         try:
             ui.start_turn()
             bot.turn(message)

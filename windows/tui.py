@@ -86,8 +86,15 @@ def rule():
     return "─" * max(20, shutil.get_terminal_size().columns - 1)
 
 
-def make_session(history, completer, footer, on_cycle):
+def make_session(history, completer, footer, on_cycle, on_paste_image=None):
     keys = KeyBindings()
+
+    @keys.add("escape", "v")
+    def _(event):
+        """Alt+V: attach the image on the clipboard (Windows Terminal keeps Ctrl+V for pasting text)."""
+        label = on_paste_image() if on_paste_image else None
+        if label:
+            event.current_buffer.insert_text(label + " ")
 
     @keys.add("escape", "enter")
     def _(event):

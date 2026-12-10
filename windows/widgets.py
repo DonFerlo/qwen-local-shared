@@ -243,6 +243,16 @@ def button(text, fn, tip=None):
 
 class Composer(QTextEdit):
     submit = Signal()
+    pasted = Signal(object)  # a QImage pasted from the clipboard
+
+    def canInsertFromMimeData(self, source):
+        return source.hasImage() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        if source.hasImage():
+            self.pasted.emit(source.imageData())
+            return
+        super().insertFromMimeData(source)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -426,9 +436,10 @@ class Settings(QDialog):
         row.addWidget(button("Choose…", choose))
         model.addRow("Model folder", row)
         self.context = QComboBox()
-        # Measured on an RTX 4060 8 GB: 64K keeps full speed; 128K roughly halves it.
-        for n in (8192, 16384, 32768, 65536, 131072):
-            self.context.addItem(f"{n//1024}K tokens" + (" (slow)" if n > 65536 else ""), n)
+        # Measured on an RTX 4060 8 GB with MTP on: 96K keeps full speed; 128K moves layers to the CPU and is
+        # about 30% slower (without MTP 128K costs only 3%).
+        for n in (8192, 16384, 32768, 65536, 98304, 131072):
+            self.context.addItem(f"{n//1024}K tokens" + (" (slower)" if n > 98304 else ""), n)
         self.context.setCurrentIndex(self.context.findData(values["context"]))
         model.addRow("Context length", self.context)
         self.threads = QSpinBox()

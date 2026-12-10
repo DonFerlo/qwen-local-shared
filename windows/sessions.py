@@ -4,7 +4,7 @@ import re
 import time
 import uuid
 
-from engine_core import DATA, read, save
+from engine_core import DATA, read, save, text_of
 from permissions import project_key
 
 
@@ -13,7 +13,7 @@ ATTACHED = re.compile(r"\[File: [^\]\n]+\]\n.*?\n\[End file\]\s*|I ran this comm
 
 def typed(content):
     """What the user typed, without attached files or the output of their own !commands."""
-    return ATTACHED.sub("", content or "").strip()
+    return ATTACHED.sub("", text_of(content)).strip()
 
 
 def folder_for(project):

@@ -5,7 +5,7 @@ fully offline. The SwiftUI version is tuned for Apple Silicon Macs with **16 GB 
 The Windows port uses Qt and llama.cpp's CUDA build on NVIDIA graphics cards (Vulkan on others).
 
 - ChatGPT/Claude-style chat with streaming, Markdown, code blocks, chat history
-- **+** menu: attach files (text, code, PDF, Word, RTF, HTML) or **connect a folder** so the model can
+- **+** menu: attach files (text, code, PDF, Word, RTF, HTML; images on Windows) or **connect a folder** so the model can
   list, read, search, write and edit files in it (writes ask for approval)
 - Thinking levels: Instant / Think a little / Think / Think hard
 - **macOS focus mode:** while the app is open, every other app is *paused, not quit* (e.g. Netflix in Brave
@@ -23,7 +23,15 @@ The Windows desktop port uses the same SC117 model and the same four thinking le
 It includes streaming chat, Markdown, local history, attachments, and connected-folder tools with
 write approvals. llama.cpp shares the model between the graphics card and RAM. Windows uses the 4-bit
 `UD-IQ4_XS` quant of the same model: on an RTX 4060 PC with 32 GB RAM it answered more checkable tasks
-correctly than `UD-IQ2_XS` (78/79 against 72/79), with half the tokens, at about 33 tokens per second.
+correctly than `UD-IQ2_XS` (78/79 against 72/79), with half the tokens. It writes code at about 42
+tokens per second and prose at about 29: MTP speculative decoding drafts two tokens at a time, which
+speeds up code and file edits by 30-40% and costs prose about 10%. The larger `UD-Q4_K_XL` quant does not
+fit next to Windows in 32 GB RAM and an 8 GB card (it ran 25% slower and read prompts 9x slower).
+
+**Images.** Attach a PNG, JPG, WebP, BMP or GIF with **+**, drag it in, or paste a screenshot with
+Ctrl+V; in the terminal, mention it with `@shot.png` or paste it with Alt+V. Images are scaled to at
+most 1280 px. The vision encoder runs on the CPU and reads a screenshot in about 20 seconds; on the
+graphics card it would halve the writing speed.
 Focus mode is opt-in. Select the desktop apps to pause in Settings → Focus.
 
 Qwen searches the web on its own when a question needs current information, such as news,
@@ -32,13 +40,13 @@ itself never leave the PC. Links you paste are read before it answers; it reads 
 and text pages. Search queries go to Exa. Turn this off in Settings → General for fully
 offline chat.
 
-The model gets a 64K-token context by default. 128K is available in Settings → Model; with CUDA on
-an 8 GB graphics card it costs about 3% speed and 1 GB more RAM. The meter next to the
+The model gets a 96K-token context by default. 128K is available in Settings → Model, but on an 8 GB
+graphics card with MTP on it no longer fits on the card and is about 30% slower. The meter next to the
 thinking level shows how much is used. When a conversation nears the limit, Qwen summarizes the
 earlier messages and continues from the summary; earlier messages stay visible. Type `/compact`
 or click the meter to compact sooner, and turn automatic compaction off in Settings → General.
 
-On 64-bit Windows with Python 3.13, 32 GB RAM and about 34 GB of free space, open PowerShell in the
+On 64-bit Windows with Python 3.13, 32 GB RAM and about 35 GB of free space, open PowerShell in the
 checkout containing this Windows port and run:
 
 ~~~powershell
@@ -64,7 +72,7 @@ command for the project from then on; `/permissions` lists and removes those rul
 
 **Commands.** `/effort off|low|high|max` sets how much it thinks, `/plan` toggles plan mode, `/init` writes
 an `AGENTS.md`, `/resume` reopens an earlier session (`qwen-local -c` continues the last one), `/model`,
-`/stats`, `/todos`, `/clear`, `/compact` and `/exit`. Type `@` to attach a file and `!` to run a command
+`/stats`, `/todos`, `/clear`, `/compact` and `/exit`. Type `@` to attach a file or image, Alt+V to paste a screenshot, and `!` to run a command
 yourself. `qwen-local -p "question"` answers once and exits.
 
 Enter sends, Alt+Enter adds a line, and Esc or Ctrl+C stops an answer or a running command. The app and

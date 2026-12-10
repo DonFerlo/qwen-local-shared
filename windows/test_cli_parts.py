@@ -104,6 +104,35 @@ class RenderTest(unittest.TestCase):
                       text_of(render.tool_result("edit_file", {"path": "a.py"}, "declined", False)))
 
 
+class ImageTest(unittest.TestCase):
+    def test_clipboard_dib_and_scaling(self):
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QColor, QImage
+        from images import dib_image, image_data
+        for fmt in (QImage.Format_RGB32, QImage.Format_RGB888):
+            image = QImage(300, 200, fmt)
+            image.fill(QColor(10, 200, 30))
+            buffer = QBuffer()
+            buffer.open(QIODevice.WriteOnly)
+            image.save(buffer, "BMP")
+            back = dib_image(bytes(buffer.data())[14:])
+            self.assertEqual((back.width(), back.height()), (300, 200))
+            self.assertEqual(back.pixelColor(150, 100).green(), 200)
+        self.assertTrue(image_data(QImage(2560, 1440, QImage.Format_RGB32)).startswith("data:image/png;base64,"))
+
+    def test_at_mention_attaches_images(self):
+        from PySide6.QtGui import QImage
+        import cli
+        folder = Path(tempfile.mkdtemp()).resolve()
+        QImage(40, 30, QImage.Format_RGB32).save(str(folder / "shot.png"))
+        (folder / "a.txt").write_text("hello")
+        console = Console(file=io.StringIO(), width=100)
+        content = cli.attach_files("what is in @shot.png and @a.txt", folder, console, ["data:image/png;base64,QQ=="])
+        self.assertIn("[File: a.txt]\nhello", content[0]["text"])
+        self.assertEqual([p["image_url"]["url"][:22] for p in content[1:]], ["data:image/png;base64,"] * 2)
+        self.assertEqual(cli.attach_files("plain", folder, console), "plain")
+
+
 class CompletionTest(unittest.TestCase):
     def test_commands_and_files(self):
         folder = Path(tempfile.mkdtemp())

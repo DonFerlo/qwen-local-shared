@@ -26,7 +26,7 @@ def welcome(folder, model, effort, instructions):
         body.append(f"\n  using {instructions}", style="dim")
     tips = Text("\n Tips for getting started:\n\n", style="dim")
     tips.append(" 1. Ask for a change, a bug fix, or how something works\n", style="dim")
-    tips.append(" 2. Use @ to attach a file and ! to run a command yourself\n", style="dim")
+    tips.append(" 2. Use @ to attach a file or image, Alt+V to paste a screenshot, ! to run a command\n", style="dim")
     tips.append(" 3. Shift+Tab switches modes: accept edits, plan mode, bypass\n", style="dim")
     tips.append(" 4. Run /init to write an AGENTS.md for this project", style="dim")
     return Group(Panel(body, box=box.ROUNDED, border_style=ACCENT, expand=False, padding=(0, 1)), tips)

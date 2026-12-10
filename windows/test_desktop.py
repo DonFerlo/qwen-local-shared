@@ -30,6 +30,29 @@ class DesktopTest(unittest.TestCase):
         self.addCleanup(self.window.close)
         self.window.model_status("ready", "Qwen4 35B · ready")
 
+    def test_pasted_image_is_attached_and_sent(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QColor, QImage
+        w = self.window
+        image = QImage(64, 48, QImage.Format_RGB32)
+        image.fill(QColor("blue"))
+        mime = QMimeData()
+        mime.setImageData(image)
+        self.assertTrue(w.draft.canInsertFromMimeData(mime))
+        w.draft.insertFromMimeData(mime)
+        self.assertEqual(w.chat["files"][0]["name"], "Pasted image 1.png")
+        self.assertFalse(app.file_icon(w.chat["files"][0]).isNull())
+        self.assertEqual(w.draft.toPlainText(), "")
+        self.assertTrue(w.send_btn.isEnabled())
+        w.send_btn.click()
+        self.qt.processEvents()
+        sent = w.chat["messages"][-2 if w.chat["messages"][-1]["role"] == "assistant" else -1]
+        self.assertTrue(sent["files"][0]["image"].startswith("data:image/png;base64,"))
+        text = QMimeData()
+        text.setText("just text")
+        w.draft.insertFromMimeData(text)
+        self.assertEqual(w.draft.toPlainText(), "just text")
+
     def test_stream_and_history_switch(self):
         w = self.window
         w.draft.setPlainText("Check Markdown")

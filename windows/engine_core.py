@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 # 4-bit on Windows: on the RTX 4060 PC it scored 42/42 + 36/37 against 40/42 + 32/37 for UD-IQ2_XS, used half the
 # tokens, and writes faster (33 vs 31 tok/s) because the CPU decodes 4-bit experts faster than 2-bit ones.
 MODELS = HERE.parent / "models" / "UD-IQ4_XS"
+VISION = HERE.parent / "models" / "mmproj-BF16.gguf"
 # Earlier default model folders; settings that still point at one get the current folder.
 OLD_MODEL_DIRS = (str(HERE.parent / "models" / "UD-IQ2_XS"),)
 SERVER = HERE / "runtime" / "llama-server.exe"
@@ -36,9 +37,9 @@ DEFAULTS = dict(prompt="You are a helpful, direct assistant running locally on t
                 "Answer the question that was asked, completely and honestly; if you are unsure, say so instead of "
                 "guessing. Follow format instructions exactly. For math, logic and counting, check your result "
                 "before answering. Use Markdown for formatting and fenced code blocks for code.",
-                effort="low", context=65536, threads=6, mtp=False, focus="Off", apps="",
+                effort="low", context=98304, threads=6, mtp=True, focus="Off", apps="",
                 focus_all=True, excluded="Code.exe\nCodex.exe\nTaskmgr.exe", auto_approve=False, web=True, auto_compact=True,
-                reserve=1024, extra="", directory=str(MODELS))
+                reserve=512, extra="", directory=str(MODELS))
 # Settings that change how llama-server starts; a change restarts the engine.
 ENGINE_KEYS = ("directory", "context", "threads", "mtp", "reserve", "extra")
 # Scored on the PC with an 18K-token chat holding 20 facts and 3 late corrections: this prompt kept 20/20 in
@@ -50,6 +51,29 @@ COMPACT_PROMPT = ("Summarize our conversation so far so the summary can fully re
                   "changed or corrected later, keep only the newest value. Leave out general advice that could "
                   "simply be given again. Include whatever still matters from any earlier summary. Write compact "
                   "Markdown notes under headings, at most about 800 words, and add nothing new.")
+
+IMAGE_DATA = re.compile(r"data:image/[a-z+]+;base64,[A-Za-z0-9+/=]+")
+IMAGE_CHARS = 5000  # an image of up to 1280 px is about 1,500 tokens, counted as this many characters
+
+
+def sized(value):
+    """Characters a message list takes as JSON, counting each image as IMAGE_CHARS instead of its data."""
+    text = json.dumps(value, ensure_ascii=False)
+    return len(IMAGE_DATA.sub("", text)) + IMAGE_CHARS * len(IMAGE_DATA.findall(text))
+
+
+def with_images(text, images):
+    """Message content: plain text, or text followed by image parts when there are images (data URLs)."""
+    if not images:
+        return text
+    return [{"type": "text", "text": text}, *({"type": "image_url", "image_url": {"url": url}} for url in images)]
+
+
+def text_of(content):
+    """The text of message content that may carry image parts."""
+    if isinstance(content, list):
+        return "\n".join(part.get("text", "") for part in content if part.get("type") == "text")
+    return content or ""
 
 
 def save(path, data):
@@ -119,11 +143,19 @@ def server_args(settings, model, port):
             "-a", "local", "-c", str(settings["context"]), "-t", str(settings["threads"]),
             "--parallel", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
             "--fit", "on", "--fit-target", str(settings["reserve"]), "--lazy-mode", "on",
-            # Reading the model into RAM (not mmap) and 2048-token batches read prompts
-            # about 4x faster on CUDA (789 vs 183 tok/s) at the same writing speed.
-            "--load-mode", "none", "-b", "2048", "-ub", "2048"]
+            # 2048-token batches read prompts about 4x faster on CUDA. The model is memory-mapped: after the
+            # first read it is as fast as copying it into RAM (620 vs 630 tok/s) and leaves about 10 GB more RAM
+            # free. A copy counts fully against Windows' commit limit, and with a small page file it failed to
+            # allocate at random.
+            "--load-mode", "mmap", "-b", "2048", "-ub", "2048"]
     if settings["mtp"]:
-        args += ["--spec-type", "draft-mtp"]
+        # Measured on the RTX 4060 with 96K context: drafting 2 tokens writes code 35% and edits 40% faster and
+        # prose 10% slower; 3 tokens costs prose 17%. A q8_0 draft cache leaves room for the model's own layers.
+        args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "-ctkd", "q8_0", "-ctvd", "q8_0"]
+    if VISION.exists():
+        # Image input. The vision encoder runs on the CPU: on the GPU this llama.cpp build fails with a CUDA error,
+        # and on the CPU it costs 0.7 GB of RAM and no speed.
+        args += ["--mmproj", str(VISION), "--no-mmproj-offload"]
     args += shlex.split(settings["extra"])
     args += ["--offline", "--no-ui", "--host", "127.0.0.1"]
     return args

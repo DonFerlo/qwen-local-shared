@@ -7,19 +7,33 @@ from pathlib import Path
 
 os.environ["QWEN_LOCAL_DATA"] = tempfile.mkdtemp()
 import engine_core
-from engine_core import DEFAULTS, OLD_MODEL_DIRS, OLD_PROMPTS, load_settings, sampling, server_args
+from engine_core import (DEFAULTS, IMAGE_CHARS, OLD_MODEL_DIRS, OLD_PROMPTS, VISION, load_settings, sampling,
+                         server_args, sized, text_of, with_images)
 
 
 class CoreTest(unittest.TestCase):
     def test_server_args_keep_the_tuned_flags(self):
         args = server_args(DEFAULTS, "model.gguf", 1234)
         joined = " ".join(args)
-        for flag in ("--load-mode none", "-ub 2048", "-b 2048", "-fa on", "-ctk q8_0", "-ctv q8_0", "-c 65536",
+        for flag in ("--load-mode mmap", "-ub 2048", "-b 2048", "-fa on", "-ctk q8_0", "-ctv q8_0", "-c 98304",
+                     "--fit-target 512", "--spec-type draft-mtp --spec-draft-n-max 2 -ctkd q8_0 -ctvd q8_0",
                      "--port 1234", "--host 127.0.0.1"):
             self.assertIn(flag, joined)
-        self.assertNotIn("draft-mtp", joined)
-        self.assertIn("draft-mtp", " ".join(server_args(DEFAULTS | {"mtp": True}, "m", 1)))
+        self.assertNotIn("draft-mtp", " ".join(server_args(DEFAULTS | {"mtp": False}, "m", 1)))
+        self.assertEqual("--mmproj" in args, VISION.exists())
+        if VISION.exists():
+            self.assertIn("--no-mmproj-offload", args)  # the vision encoder crashes on the GPU in this build
         self.assertEqual(server_args(DEFAULTS | {"extra": "--foo 1"}, "m", 1)[-6:-4], ["--foo", "1"])
+
+    def test_images_count_as_a_fixed_size(self):
+        url = "data:image/png;base64," + "A" * 400_000
+        content = with_images("look", [url, url])
+        self.assertEqual(content[0], {"type": "text", "text": "look"})
+        self.assertEqual(content[1]["image_url"]["url"], url)
+        self.assertEqual(with_images("plain", []), "plain")
+        self.assertLess(sized([{"role": "user", "content": content}]), 2 * IMAGE_CHARS + 200)
+        self.assertEqual(text_of(content), "look")
+        self.assertEqual(text_of("x"), "x")
 
     def test_sampling(self):
         self.assertFalse(sampling("off")["chat_template_kwargs"]["enable_thinking"])

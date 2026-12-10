@@ -1,3 +1,4 @@
+import base64
 import datetime as dt
 import ctypes
 import json
@@ -10,13 +11,15 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QPalette, QShortcut, QTextDocument
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPalette, QPixmap, QShortcut,
+                           QTextDocument)
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QPlainTextEdit, QFileDialog, QFrame, QHBoxLayout,
     QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from engine import (COMPACT_AT, DATA, DEFAULTS, EFFORT, HERE, OLD_MODEL_DIRS, OLD_PROMPTS, Engine, Stream, compact_body,
     estimate_tokens, needs_compaction, read, request_body, save, tools, xml_calls)
+from images import image_data
 from project import attachment, run_tool
 from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
 from urllib.parse import urlsplit
@@ -124,6 +127,15 @@ def thinking_label(m, streaming):
         return "Thought briefly" if seconds < 1 else f"Thought for {round(seconds)}s"
     return "Thinking…" if streaming else "Thoughts"
 
+
+
+def file_icon(file):
+    """A thumbnail for an attached image, else the document symbol."""
+    if file.get("image"):
+        pix = QPixmap()
+        if pix.loadFromData(base64.b64decode(file["image"].split(",", 1)[1])):
+            return QIcon(pix.scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    return sym("doc", None, 13)
 
 class Window(QMainWindow):
     tool_done = Signal(str, str)
@@ -305,6 +317,7 @@ class Window(QMainWindow):
         self.draft.setAcceptRichText(False)
         self.draft.setAcceptDrops(False)
         self.draft.submit.connect(self.send)
+        self.draft.pasted.connect(self.paste_image)
         self.draft.textChanged.connect(self.draft_changed)
         self.draft.installEventFilter(self)
         box.addWidget(self.draft)
@@ -513,7 +526,7 @@ class Window(QMainWindow):
         for i, file in enumerate(self.chat["files"]):
             chip = button(" " + file["name"] + "  ×", lambda checked=False, n=i: self.remove_file(n))
             chip.setObjectName("chip")
-            chip.setIcon(sym("doc", None, 13))
+            chip.setIcon(file_icon(file))
             chip.setToolTip(file["name"])
             self.chips.addWidget(chip)
         self.chips.addStretch()
@@ -552,6 +565,20 @@ class Window(QMainWindow):
                 self.chat["files"].append(attachment(path))
             except Exception as exc:
                 QMessageBox.warning(self, "Attach file", f"{Path(path).name}\n{exc}")
+        self.persist(self.chat)
+        self.attachments()
+        self.buttons()
+
+    def paste_image(self, image):
+        if self.selected == self.active:
+            return
+        try:
+            count = sum(1 for f in self.chat["files"] if f.get("image")) + 1
+            self.chat["files"].append({"name": f"Pasted image {count}.png", "content": "", "truncated": False,
+                                       "image": image_data(image)})
+        except Exception as exc:
+            QMessageBox.warning(self, "Paste image", str(exc))
+            return
         self.persist(self.chat)
         self.attachments()
         self.buttons()
@@ -653,7 +680,7 @@ class Window(QMainWindow):
             chips.addStretch()
             for a in files:
                 chip = QPushButton(" " + a["name"], objectName="chip")
-                chip.setIcon(sym("doc", None, 13))
+                chip.setIcon(file_icon(a))
                 chips.addWidget(chip)
             column.addLayout(chips)
         if m["content"]:

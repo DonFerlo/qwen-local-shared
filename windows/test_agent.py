@@ -154,7 +154,7 @@ class AgentTest(unittest.TestCase):
         self.assertTrue(any(x[0] == "notice" and "3 tool steps" in x[1] for x in self.ui.log))
 
     def test_compacts_when_the_context_is_nearly_full(self):
-        bot = self.make([answer("First.", prompt_tokens=60000), answer("## Notes\nuser likes short answers"),
+        bot = self.make([answer("First.", prompt_tokens=90000), answer("## Notes\nuser likes short answers"),
                          answer("Second.")])
         bot.turn("one")
         bot.turn("two")
