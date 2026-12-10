@@ -2,7 +2,7 @@
 
 A local desktop chat app for macOS and Windows that runs **Qwen4-35B-A3B (abliterated)**
 fully offline. The SwiftUI version is tuned for Apple Silicon Macs with **16 GB RAM**.
-The Windows port uses Qt and the Vulkan backend of llama.cpp.
+The Windows port uses Qt and llama.cpp's CUDA build on NVIDIA graphics cards (Vulkan on others).
 
 - ChatGPT/Claude-style chat with streaming, Markdown, code blocks, chat history
 - **+** menu: attach files (text, code, PDF, Word, RTF, HTML) or **connect a folder** so the model can
@@ -19,9 +19,11 @@ The Windows port uses Qt and the Vulkan backend of llama.cpp.
 
 ### Windows
 
-The Windows desktop port uses the same two SC117 model files and the same four thinking levels.
+The Windows desktop port uses the same SC117 model and the same four thinking levels.
 It includes streaming chat, Markdown, local history, attachments, and connected-folder tools with
-write approvals. The Vulkan build of llama.cpp shares the model between the graphics card and RAM.
+write approvals. llama.cpp shares the model between the graphics card and RAM. Windows uses the 4-bit
+`UD-IQ4_XS` quant of the same model: on an RTX 4060 PC with 32 GB RAM it answered more checkable tasks
+correctly than `UD-IQ2_XS` (78/79 against 72/79), with half the tokens, at about 33 tokens per second.
 Focus mode is opt-in. Select the desktop apps to pause in Settings → Focus.
 
 Qwen searches the web on its own when a question needs current information, such as news,
@@ -30,13 +32,13 @@ itself never leave the PC. Links you paste are read before it answers; it reads 
 and text pages. Search queries go to Exa. Turn this off in Settings → General for fully
 offline chat.
 
-The model gets a 64K-token context by default, which keeps full speed on an 8 GB graphics card;
-128K is available in Settings → Model but runs at about half speed. The meter next to the
+The model gets a 64K-token context by default. 128K is available in Settings → Model; with CUDA on
+an 8 GB graphics card it costs about 3% speed and 1 GB more RAM. The meter next to the
 thinking level shows how much is used. When a conversation nears the limit, Qwen summarizes the
 earlier messages and continues from the summary; earlier messages stay visible. Type `/compact`
 or click the meter to compact sooner, and turn automatic compaction off in Settings → General.
 
-On 64-bit Windows with Python 3.13 and about 26 GB of free space, open PowerShell in the
+On 64-bit Windows with Python 3.13, 32 GB RAM and about 34 GB of free space, open PowerShell in the
 checkout containing this Windows port and run:
 
 ~~~powershell

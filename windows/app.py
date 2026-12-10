@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QPlainTextEdit,
     QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from engine import (COMPACT_AT, DATA, DEFAULTS, EFFORT, HERE, OLD_PROMPTS, Engine, Stream, compact_body,
+from engine import (COMPACT_AT, DATA, DEFAULTS, EFFORT, HERE, OLD_MODEL_DIRS, OLD_PROMPTS, Engine, Stream, compact_body,
     estimate_tokens, needs_compaction, read, request_body, save, tools, xml_calls)
 from project import attachment, run_tool
 from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
@@ -135,6 +135,8 @@ class Window(QMainWindow):
         self.settings = DEFAULTS | read(DATA / "settings.json", {})
         if self.settings["prompt"] in OLD_PROMPTS:
             self.settings["prompt"] = DEFAULTS["prompt"]
+        if self.settings["directory"] in OLD_MODEL_DIRS:
+            self.settings["directory"] = DEFAULTS["directory"]
         self.history = DATA / "conversations"
         self.history.mkdir(exist_ok=True)
         self.chats = {}

@@ -23,7 +23,11 @@ from web_access import SCHEMA as WEB_SCHEMA
 
 
 HERE = Path(__file__).resolve().parent
-MODELS = HERE.parent / "models" / "UD-IQ2_XS"
+# 4-bit on Windows: on the RTX 4060 PC it scored 42/42 + 36/37 against 40/42 + 32/37 for UD-IQ2_XS, used half the
+# tokens, and writes faster (33 vs 31 tok/s) because the CPU decodes 4-bit experts faster than 2-bit ones.
+MODELS = HERE.parent / "models" / "UD-IQ4_XS"
+# Earlier default model folders; settings that still point at one get the current folder.
+OLD_MODEL_DIRS = (str(HERE.parent / "models" / "UD-IQ2_XS"),)
 SERVER = HERE / "runtime" / "llama-server.exe"
 DATA = Path(os.environ["LOCALAPPDATA"]) / "QwenLocal"
 DATA.mkdir(exist_ok=True, parents=True)
@@ -119,7 +123,10 @@ class Engine(QObject):
                 args = [str(SERVER), "-m", str(model), "--port", str(self.port),
                         "-a", "local", "-c", str(settings["context"]), "-t", str(settings["threads"]),
                         "--parallel", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
-                        "--fit", "on", "--fit-target", str(settings["reserve"]), "--lazy-mode", "on"]
+                        "--fit", "on", "--fit-target", str(settings["reserve"]), "--lazy-mode", "on",
+                        # Reading the model into RAM (not mmap) and 2048-token batches read prompts
+                        # about 4x faster on CUDA (789 vs 183 tok/s) at the same writing speed.
+                        "--load-mode", "none", "-b", "2048", "-ub", "2048"]
                 if settings["mtp"]:
                     args += ["--spec-type", "draft-mtp"]
                 args += shlex.split(settings["extra"])

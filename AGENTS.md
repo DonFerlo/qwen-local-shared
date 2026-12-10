@@ -2,6 +2,8 @@
 
 On Windows, run `powershell -ExecutionPolicy Bypass -File .\windows\install.ps1` from this checkout.
 Wait for both model hashes and the installer's READY message. Open **Qwen Local** from Start.
+Windows uses the 4-bit `UD-IQ4_XS` quant (needs 32 GB RAM) and the CUDA build of llama.cpp on NVIDIA cards;
+rule 6 below is about the Mac.
 The steps below apply to macOS.
 
 You are setting up **Qwen Local** on the user's Mac: a native macOS chat app that runs the
