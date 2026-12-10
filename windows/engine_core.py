@@ -57,7 +57,16 @@ def save(path, data):
         tmp = Path(stream.name)
     try:
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+        # Windows refuses the replace while another process has the file open for reading (the app and the CLI
+        # read engine.json every half second), so retry briefly.
+        for attempt in range(50):
+            try:
+                tmp.replace(path)
+                break
+            except PermissionError:
+                if attempt == 49:
+                    raise
+                time.sleep(.02)
     finally:
         tmp.unlink(missing_ok=True)
 

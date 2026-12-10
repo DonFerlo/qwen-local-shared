@@ -9,8 +9,9 @@ from pathlib import Path
 
 os.environ.setdefault("QWEN_LOCAL_DATA", tempfile.mkdtemp())
 import agent
-from agent import Agent, UI, run_command
+from agent import Agent, Interrupted, UI, run_command
 from engine_core import DEFAULTS
+from permissions import Permissions
 
 
 def answer(text="", calls=(), prompt_tokens=100):
@@ -55,16 +56,31 @@ class FakeServer:
 
 
 class Recorder(UI):
-    def __init__(self, answers=()):
-        self.answers, self.log, self.text = list(answers), [], ""
+    def __init__(self, answers=(), plan_answers=(), stop_after=None):
+        self.answers, self.plan_answers, self.log, self.text = list(answers), list(plan_answers), [], ""
+        self.stop_after, self.ticks, self.items = stop_after, 0, None
+
+    def tick(self):
+        self.ticks += 1
+        if self.stop_after and self.ticks >= self.stop_after:
+            raise KeyboardInterrupt
+
+    def todos(self, items):
+        self.items = items
+
+    def approve_plan(self, plan):
+        self.log.append(("plan", plan))
+        answer = self.plan_answers.pop(0)
+        return answer if isinstance(answer, tuple) else (answer, "")
 
     def delta(self, kind, text):
         if kind == "content":
             self.text += text
 
-    def approve(self, name, args):
-        self.log.append(("approve", name))
-        return self.answers.pop(0)
+    def approve(self, name, args, rule):
+        self.log.append(("approve", name, rule))
+        answer = self.answers.pop(0)
+        return answer if isinstance(answer, tuple) else (answer, "")
 
     def tool_finished(self, name, args, result, ok):
         self.log.append((name, ok))
@@ -78,11 +94,14 @@ class AgentTest(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp())
         (self.folder / "a.txt").write_text("hello\n")
 
-    def make(self, script, answers=(), **settings):
+    def make(self, script, answers=(), mode="default", plan_answers=(), stop_after=None, **settings):
         self.server = FakeServer(script)
         self.addCleanup(self.server.close)
-        self.ui = Recorder(answers)
-        return Agent(self.folder, DEFAULTS | settings, self.server.port, "k", self.ui)
+        self.ui = Recorder(answers, plan_answers, stop_after)
+        perms = Permissions(self.folder, mode)
+        perms.path = self.folder / ".perms.json"
+        perms.rules = []
+        return Agent(self.folder, DEFAULTS | settings, self.server.port, "k", self.ui, perms)
 
     def test_reads_a_file_then_answers(self):
         bot = self.make([answer(calls=[("read_file", {"path": "a.txt"})]), answer("It says hello.")])
@@ -91,23 +110,24 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(tool_result["role"], "tool")
         self.assertIn("1: hello", tool_result["content"])
         self.assertEqual(self.ui.log, [("read_file", True)])  # reading needs no approval
-        self.assertEqual([t["function"]["name"] for t in self.server.bodies[0]["tools"]][-1], "run_command")
+        self.assertIn("run_command", [t["function"]["name"] for t in self.server.bodies[0]["tools"]])
 
     def test_edit_needs_approval_and_decline_is_reported(self):
         edit = ("edit_file", {"path": "a.txt", "old_text": "hello", "new_text": "bye"})
-        bot = self.make([answer(calls=[edit]), answer("OK, I left it.")], answers=["n"])
+        bot = self.make([answer(calls=[edit]), answer("OK, I left it.")], answers=["no"])
         bot.turn("Change it")
         self.assertEqual((self.folder / "a.txt").read_text(), "hello\n")
-        self.assertEqual(bot.messages[2]["content"], "The user declined this action.")
+        self.assertIn("The user declined this action", bot.messages[2]["content"])
 
     def test_always_skips_later_approvals_of_the_same_kind(self):
         first = ("edit_file", {"path": "a.txt", "old_text": "hello", "new_text": "hi"})
         second = ("write_file", {"path": "b.txt", "content": "new"})
-        bot = self.make([answer(calls=[first]), answer(calls=[second]), answer("Done.")], answers=["a"])
+        bot = self.make([answer(calls=[first]), answer(calls=[second]), answer("Done.")], answers=["always"])
         bot.turn("Edit both")
         self.assertEqual((self.folder / "a.txt").read_text(), "hi\n")
         self.assertEqual((self.folder / "b.txt").read_text(), "new")
-        self.assertEqual([x for x in self.ui.log if x[0] == "approve"], [("approve", "edit_file")])
+        self.assertEqual([x for x in self.ui.log if x[0] == "approve"], [("approve", "edit_file", None)])
+        self.assertEqual(bot.permissions.mode, "accept_edits")
 
     def test_paths_outside_the_folder_are_refused(self):
         bot = self.make([answer(calls=[("read_file", {"path": "../secret.txt"})]), answer("Cannot.")])
@@ -154,6 +174,61 @@ class AgentTest(unittest.TestCase):
         bot = self.make([answer(text), answer("Read it.")])
         bot.turn("read")
         self.assertIn("1: hello", bot.messages[2]["content"])
+
+    def test_decline_feedback_reaches_the_model(self):
+        edit = ("edit_file", {"path": "a.txt", "old_text": "hello", "new_text": "bye"})
+        bot = self.make([answer(calls=[edit]), answer("OK.")], answers=[("no", "use goodbye instead")])
+        bot.turn("Change it")
+        self.assertIn("use goodbye instead", bot.messages[2]["content"])
+
+    def test_always_saves_a_command_rule(self):
+        cmd = ("run_command", {"command": "Write-Output hi"})
+        bot = self.make([answer(calls=[cmd]), answer(calls=[cmd]), answer("Done.")], answers=["always"])
+        bot.turn("Run it twice")
+        self.assertEqual(bot.permissions.rules, ["Write-Output hi"])
+        self.assertEqual(len([x for x in self.ui.log if x[0] == "approve"]), 1)
+        self.assertIn("hi", bot.messages[-2]["content"])
+
+    def test_plan_mode_is_read_only_and_offers_exit_plan_mode(self):
+        edit = ("edit_file", {"path": "a.txt", "old_text": "hello", "new_text": "bye"})
+        plan = ("exit_plan_mode", {"plan": "1. Change hello to bye"})
+        bot = self.make([answer(calls=[edit]), answer(calls=[plan]), answer(calls=[edit]), answer("Done.")],
+                        mode="plan", plan_answers=["auto"])
+        bot.turn("Plan the change")
+        names = [t["function"]["name"] for t in self.server.bodies[0]["tools"]]
+        self.assertIn("exit_plan_mode", names)
+        self.assertNotIn("edit_file", names)
+        self.assertIn("Plan mode is on", bot.messages[2]["content"])
+        self.assertEqual(bot.permissions.mode, "accept_edits")
+        self.assertEqual((self.folder / "a.txt").read_text(), "bye\n")  # edited without asking after approval
+        self.assertIn("edit_file", [t["function"]["name"] for t in self.server.bodies[2]["tools"]])
+
+    def test_keep_planning_returns_feedback(self):
+        plan = ("exit_plan_mode", {"plan": "1. Do it"})
+        bot = self.make([answer(calls=[plan]), answer("Revised.")], mode="plan", plan_answers=[("keep", "add tests")])
+        bot.turn("Plan")
+        self.assertIn("add tests", bot.messages[2]["content"])
+        self.assertEqual(bot.permissions.mode, "plan")
+
+    def test_todo_write_updates_the_checklist(self):
+        todos = [{"content": "Read", "status": "completed"}, {"content": "Fix", "status": "in_progress"}]
+        bot = self.make([answer(calls=[("todo_write", {"todos": todos})]), answer("ok")])
+        bot.turn("go")
+        self.assertEqual(bot.todos, todos)
+        self.assertEqual(self.ui.items, todos)
+
+    def test_esc_during_an_answer_interrupts_cleanly(self):
+        bot = self.make([answer("partial answer that keeps going")], stop_after=1)
+        with self.assertRaises(Interrupted):
+            bot.turn("long")
+        self.assertEqual(bot.messages[-1]["role"], "user")
+
+    def test_state_round_trip(self):
+        bot = self.make([answer("Hi.")])
+        bot.turn("hello")
+        copy = self.make([])
+        copy.restore(json.loads(json.dumps(bot.state())))
+        self.assertEqual(copy.messages, bot.messages)
 
 
 class CommandTest(unittest.TestCase):

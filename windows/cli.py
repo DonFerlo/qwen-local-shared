@@ -1,9 +1,10 @@
 """qwen-local: a coding assistant in the terminal, running the local Qwen4 model on this PC.
 
-Usage: qwen-local [folder]     (default: the current folder)
+Usage: qwen-local [folder] [-c] [-p PROMPT] [--permission-mode MODE]
 """
 import argparse
-import difflib
+import random
+import re
 import shutil
 import sys
 import time
@@ -13,280 +14,504 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 for stream in (sys.stdout, sys.stderr):
     stream.reconfigure(encoding="utf-8", errors="replace")
 
-from prompt_toolkit import PromptSession
-from prompt_toolkit.history import FileHistory
-from prompt_toolkit.key_binding import KeyBindings
 from rich.console import Console, Group
 from rich.live import Live
-from rich.markdown import Markdown
-from rich.spinner import Spinner
 from rich.text import Text
 
 import engine_core
-from agent import APPROVAL, Agent, Interrupted, UI
+import render
+import sessions
+import tui
+from agent import INIT_PROMPT, Agent, Interrupted, UI, run_command
 from engine_core import DATA, EFFORT, load_settings
+from permissions import LABELS, MODES, Permissions
 
-HELP = """Commands:
-  /help                      this list
-  /clear                     start a new conversation
-  /compact                   summarize the conversation to free context
-  /think off|low|high|xhigh  thinking level (now: {effort})
-  /exit                      quit (also Ctrl+D or Ctrl+C twice)
-Enter sends, Alt+Enter adds a line. Ctrl+C stops an answer or a command."""
+MODEL = "Qwen4 35B"
+EFFORTS = {"off": "off", "low": "low", "medium": "high", "high": "high", "max": "xhigh", "xhigh": "xhigh"}
+EFFORT_NAMES = {"off": "off", "low": "low", "high": "high", "xhigh": "max"}
+COMMANDS = [("/help", "show commands and keys"), ("/clear", "start a new conversation"),
+            ("/compact", "summarize the conversation to free context"),
+            ("/effort", "thinking level: off, low, high, max"), ("/plan", "switch plan mode on or off"),
+            ("/permissions", "mode and saved command rules"), ("/init", "write an AGENTS.md for this project"),
+            ("/resume", "continue an earlier session"), ("/model", "model and engine status"),
+            ("/stats", "tokens, time and speed of this session"), ("/todos", "show the task checklist"),
+            ("/exit", "quit")]
+VERBS = ("Thinking", "Pondering", "Working", "Computing", "Reasoning", "Cooking", "Brewing", "Crunching",
+         "Mulling", "Tinkering", "Churning", "Considering")
+KEYS = """Keys: Enter sends · Alt+Enter new line · Shift+Tab cycles modes · Esc or Ctrl+C stops an answer
+      @path attaches a file · !command runs a command yourself · Ctrl+C twice or /exit quits"""
 
 
-def short(text, width=90):
-    text = " ".join(str(text).split())
-    return text if len(text) <= width else text[:width - 1] + "…"
+class Spinner:
+    """The '✻ Working… (12s · ↓ 340 tokens · esc to interrupt)' line, redrawn by rich.Live."""
+
+    def __init__(self, ui, label=None):
+        self.ui, self.label = ui, label
+        self.verb = random.choice(VERBS)
+        self.started = time.monotonic()
+        self.frame = 0
+
+    def __rich__(self):
+        self.frame += 1
+        star = "✻✶✳✢·✢✳✶"[self.frame // 3 % 8]
+        line = Text(star + " ", style=render.ACCENT)
+        line.append(self.label or f"{self.verb}…", style=render.ACCENT)
+        detail = f" ({time.monotonic() - self.started:.0f}s"
+        if self.ui.tokens and not self.label:
+            detail += f" · ↓ {self.ui.tokens} tokens"
+        line.append(detail + " · esc to interrupt)", style="dim")
+        parts = []
+        if self.ui.content:
+            rows = max(3, shutil.get_terminal_size().lines - 6)
+            parts.append(render.bulleted(Text("\n".join(self.ui.content.splitlines()[-rows:]))))
+        elif self.ui.thought and not self.label:
+            parts.append(Text("  " + render.short(self.ui.thought.strip().splitlines()[-1], 100), style="dim italic"))
+        return Group(*parts, line)
 
 
 class Terminal(UI):
-    def __init__(self, console):
-        self.console = console
+    def __init__(self, console, folder, watch):
+        self.console, self.folder, self.watch = console, folder, watch
         self.live = None
-        self.thought = ""
-        self.content = ""
+        self.content = self.thought = ""
+        self.tokens = 0
+        self.thought_seconds = 0.0
         self.thinking_since = None
-        self.thought_for = 0.0
+        self.before = {}
         self.rate = None
         self.context_tokens = 0
 
-    # Streaming: a transient live tail while the answer comes in, then the finished Markdown.
-    def tail(self, text, style=""):
-        rows = max(3, shutil.get_terminal_size().lines - 4)
-        return Text("\n".join(text.splitlines()[-rows:]), style=style)
-
-    def show(self, renderable):
+    # live spinner ---------------------------------------------------------------------------------------------
+    def spin(self, label=None):
         if self.live is None:
-            self.live = Live(renderable, console=self.console, transient=True, refresh_per_second=10)
+            self.live = Live(Spinner(self, label), console=self.console, transient=True, refresh_per_second=12)
             self.live.start()
-        else:
-            self.live.update(renderable)
 
     def stop_live(self):
         if self.live is not None:
             self.live.stop()
             self.live = None
 
-    def delta(self, kind, text):
-        if kind == "thought":
-            if self.thinking_since is None:
-                self.thinking_since = time.monotonic()
-            self.thought += text
-            if not self.content:
-                self.show(Group(Spinner("dots", text=Text("Thinking…", style="dim")), self.tail(self.thought, "dim")))
-            return
-        if self.thinking_since is not None and not self.content:
-            self.thought_for += time.monotonic() - self.thinking_since
-            self.thinking_since = None
-        self.content += text
-        self.show(self.tail(self.content))
+    def start_turn(self):
+        self.content = self.thought = ""
+        self.tokens = 0
+        self.spin()
 
-    def end_thinking(self):
-        if self.thinking_since is not None:
-            self.thought_for += time.monotonic() - self.thinking_since
+    def tick(self):
+        self.watch.tick()
+
+    def end_thought(self):
+        """Close the current thinking stretch, so waiting for the user or for a tool is not counted."""
+        if self.thinking_since:
+            self.thought_seconds += time.monotonic() - self.thinking_since
             self.thinking_since = None
-        if self.thought:
-            self.console.print(Text(f"✻ Thought for {self.thought_for:.0f}s", style="dim italic"))
-        self.thought, self.thought_for = "", 0.0
+
+    def delta(self, kind, text):
+        self.tokens += 1
+        if kind == "thought":
+            self.thinking_since = self.thinking_since or time.monotonic()
+            self.thought += text
+        else:
+            if self.thinking_since:
+                self.thought_seconds += time.monotonic() - self.thinking_since
+                self.thinking_since = None
+            self.content += text
+        self.spin()
+
+    def flush(self):
+        """Print what was streamed (after Esc or an error) and drop the spinner."""
+        self.stop_live()
+        if self.content.strip():
+            self.console.print(render.answer(self.content))
+        self.content = self.thought = ""
 
     def answer_done(self, content):
         self.stop_live()
-        self.end_thinking()
+        self.end_thought()
+        if self.thought_seconds >= 1:
+            self.console.print(Text(f"✻ Thought for {self.thought_seconds:.0f}s", style="dim italic"))
+        self.thought_seconds = 0.0
         if content.strip():
-            self.console.print(Markdown(content.strip()))
-        self.content = ""
+            self.console.print(render.answer(content))
+            self.console.print()
+        self.content = self.thought = ""
 
-    def flush(self):
-        """After Ctrl+C or an error: drop the live tail but keep what was written."""
-        self.stop_live()
-        self.end_thinking()
-        if self.content.strip():
-            self.console.print(Markdown(self.content.strip()))
-        self.content = ""
-
-    # Tools
-    def label(self, name, args):
-        args = args or {}
-        path = args.get("path") or "."
-        return {"read_file": f"read {path}", "list_directory": f"list {path}",
-                "search_files": f"search “{short(args.get('query', ''), 40)}”" + (f" in {path}" if path != "." else ""),
-                "write_file": f"write {path}", "edit_file": f"edit {path}",
-                "run_command": f"run {short(args.get('command', ''), 80)}"}.get(name, name)
+    # tools ----------------------------------------------------------------------------------------------------
+    def read_before(self, args):
+        try:
+            path = (self.folder / str(args.get("path", ""))).resolve()
+            return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        except OSError:
+            return ""
 
     def tool_started(self, name, args):
-        self.flush()
+        self.stop_live()
+        self.end_thought()
+        if name in ("edit_file", "write_file"):
+            self.before[id(args)] = self.read_before(args)
         if name == "run_command":
-            self.show(Spinner("dots", text=Text(self.label(name, args), style="cyan")))
+            self.console.print(render.bulleted(render.call_title(name, args), "green"))
+            self.spin("Running…")
 
     def tool_finished(self, name, args, result, ok):
         self.stop_live()
-        line = Text("● ", style="green" if ok else "red")
-        line.append(self.label(name, args), style="bold" if ok else "")
-        if result == "declined":
-            line.append("  declined", style="yellow")
-        elif name == "read_file" and ok:
-            line.append(f"  ({len(result.splitlines())} lines)", style="dim")
-        elif name == "search_files" and ok:
-            found = 0 if result == "(no matches)" else len(result.splitlines())
-            line.append(f"  ({found} matches)", style="dim")
-        elif name == "write_file" and ok:
-            line.append(f"  ({len(args.get('content', '').splitlines())} lines)", style="dim")
-        elif name == "run_command":
-            line.append("  " + result.rsplit("\n", 1)[-1].strip("[]"), style="dim" if ok else "red")
-        elif not ok:
-            line.append("  " + short(result, 100), style="red")
-        self.console.print(line)
-        if name == "run_command" and not ok and result != "declined":
-            body = result.rsplit("\n", 1)[0].splitlines()[-6:]
-            if body:
-                self.console.print(Text("\n".join("  " + r for r in body), style="dim"))
+        before = self.before.pop(id(args), None)
+        after = self.read_before(args) if name in ("edit_file", "write_file") and ok else None
+        if name != "run_command" or result == "declined" or result == "plan mode":
+            self.console.print(render.bulleted(render.call_title(name, args), "green" if ok else "red"))
+        self.console.print(render.tool_result(name, args, result, ok, before, after))
+        self.console.print()
+        self.spin()
 
-    def preview(self, name, args, folder):
-        if name == "run_command":
-            return Text("  " + args.get("command", ""), style="cyan")
-        path = folder / str(args.get("path", ""))
-        try:
-            old = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-        except OSError:
-            old = ""
-        new = (old.replace(args.get("old_text", ""), args.get("new_text", ""), 1) if name == "edit_file"
-               else args.get("content", ""))
-        lines = list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=2))[2:]
-        out = Text()
-        for row in lines[:40]:
-            out.append("  " + row + "\n", style="green" if row.startswith("+") else
-                       "red" if row.startswith("-") else "cyan" if row.startswith("@@") else "dim")
-        if len(lines) > 40:
-            out.append(f"  … {len(lines) - 40} more lines\n", style="dim")
-        return out
-
-    def approve(self, name, args):
+    def approve(self, name, args, rule):
         self.flush()
-        kind = APPROVAL[name]
-        title = {"run_command": "Run this command?", "edit_file": f"Edit {args.get('path')}?",
-                 "write_file": f"Write {args.get('path')}?"}[name]
-        self.console.print(Text(title, style="bold yellow"))
-        self.console.print(self.preview(name, args, self.folder))
-        while True:
-            answer = self.console.input(f"[bold]Allow?[/] \\[y]es / \\[n]o / \\[a]lways allow {kind} this session: ")
-            answer = answer.strip().lower()[:1]
-            if answer in ("y", "n", "a"):
-                return answer
+        self.end_thought()
+        before = self.read_before(args) if name != "run_command" else ""
+        self.console.print(render.approval_preview(name, args, before))
+        if name == "run_command":
+            question = "Do you want to run this command?"
+            always = (f"Yes, and don't ask again for {rule} commands in {self.folder.name}" if rule else None)
+        else:
+            question = (f"Do you want to make this edit to {args.get('path')}?" if name == "edit_file"
+                        else f"Do you want to create {args.get('path')}?" if not before
+                        else f"Do you want to overwrite {args.get('path')}?")
+            always = "Yes, allow all edits during this session (shift+tab)"
+        options = [("yes", "Yes")] + ([("always", always)] if always else [])
+        options.append(("no", "No, and tell qwen-local what to do differently (esc)"))
+        answer = tui.menu(question, options)
+        feedback = tui.ask_text("  What should it do instead? (Enter to skip) ") if answer == "no" else ""
+        self.console.print()
+        return answer, feedback
+
+    def approve_plan(self, plan):
+        self.flush()
+        self.end_thought()
+        self.console.print(render.plan_panel(plan))
+        answer = tui.menu("Would you like to proceed?", [("auto", "Yes, and auto-accept edits"),
+                                                         ("manual", "Yes, and manually approve edits"),
+                                                         ("keep", "No, keep planning (esc)")])
+        feedback = tui.ask_text("  What should change in the plan? (Enter to skip) ") if answer == "keep" else ""
+        self.console.print()
+        return answer, feedback
+
+    def todos(self, items):
+        self.stop_live()
+        self.end_thought()
+        self.console.print(render.bulleted(Text("Update Todos", style="bold"), "green"))
+        self.console.print(render.todo_list(items))
+        self.console.print()
+        self.spin()
+
+    def mode_changed(self, mode):
+        self.stop_live()
+        self.console.print(Text("  " + (LABELS[mode] or "Back to asking for each edit and command"), style="dim"))
 
     def notice(self, text):
         self.flush()
-        self.console.print(Text(text, style="yellow"))
+        self.console.print(Text("  " + text, style="yellow"))
 
-    def stats(self, timings, context_tokens):
+    def stats(self, timings, context_tokens, usage):
         self.rate = timings.get("predicted_per_second") or self.rate
         self.context_tokens = context_tokens
 
 
-def main(argv=None):
+class PrintUI(UI):
+    """-p: no questions; actions the permission mode does not allow are declined."""
+    def __init__(self):
+        self.last = ""
+
+    def answer_done(self, content):
+        self.last = content
+
+    def approve(self, name, args, rule):
+        return "no", "Not allowed in non-interactive mode."
+
+    def approve_plan(self, plan):
+        self.last = plan
+        return "keep", "Non-interactive mode: stop here."
+
+
+def attach_files(text, folder, console):
+    """Expand @path mentions into attached file contents."""
+    attached = []
+    for match in re.finditer(r"(?<!\S)@([^\s]+)", text):
+        rel = match[1].rstrip(".,;:!?)")
+        path = (folder / rel).resolve()
+        if path.is_file() and path.is_relative_to(folder):
+            try:
+                content = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            attached.append(f"[File: {rel}]\n{content[:60000]}\n[End file]")
+            console.print(render.bulleted(Text.assemble(("Read", "bold"), f"({rel})"), "green"))
+            console.print(render.elbow(f"Read {render.plural(len(content.splitlines()), 'line')}"))
+    return "\n\n".join([*attached, text]) if attached else text
+
+
+def footer(bot, ui, settings):
+    width = shutil.get_terminal_size().columns - 1
+    mode = bot.permissions.mode
+    left = [(f"class:mode-{mode}", LABELS[mode] + " (shift+tab to cycle)")] if LABELS[mode] else \
+        [("", "  ? /help for commands · shift+tab for modes")]
+    pct = 100 * ui.context_tokens / settings["context"] if ui.context_tokens else 0
+    right = f"{MODEL} · effort {EFFORT_NAMES[bot.effort]} · {pct:.0f}% context"
+    pad = max(1, width - sum(len(t) for _, t in left) - len(right))
+    return [("class:rule", "─" * width + "\n"), *left, ("", " " * pad + right)]
+
+
+def run(argv=None):
     parser = argparse.ArgumentParser(prog="qwen-local", description="Coding assistant running Qwen4 35B on this PC.")
     parser.add_argument("folder", nargs="?", default=".", help="project folder (default: current folder)")
-    folder = Path(parser.parse_args(argv).folder).resolve()
+    parser.add_argument("-c", "--continue", dest="resume_last", action="store_true",
+                        help="continue the last session in this folder")
+    parser.add_argument("-p", "--print", dest="once", metavar="PROMPT", help="answer once, print it and exit")
+    parser.add_argument("--permission-mode", choices=MODES, default="default")
+    args = parser.parse_args(argv)
+    folder = Path(args.folder).resolve()
     if not folder.is_dir():
         print(f"Not a folder: {folder}", file=sys.stderr)
         return 2
-    console = Console(highlight=False)
     settings = load_settings()
-    console.print(Text.assemble(("qwen-local", "bold"), " · Qwen4 35B on this PC", ("  " + str(folder), "dim")))
-    ui = Terminal(console)
-    ui.folder = folder
+    if args.once:
+        return print_mode(folder, settings, args)
+    console = Console(highlight=False)
+    watch = tui.EscWatch()
+    ui = Terminal(console, folder, watch)
 
     def connect():
-        with console.status("Starting the engine…") as status:
+        with console.status("Starting the engine…", spinner_style=render.ACCENT) as status:
             return engine_core.connect(settings, lambda state, message: status.update(message))
 
     try:
+        state = connect()
+    except (RuntimeError, KeyboardInterrupt) as exc:
+        console.print(Text(f"The model could not start: {exc}", style="red"))
+        console.print(Text(f"Engine log: {DATA / 'server.log'}", style="dim"))
+        return 1
+    bot = Agent(folder, settings, state["port"], state["key"], ui, Permissions(folder, args.permission_mode))
+    session_id = sessions.new_id()
+    console.print(render.welcome(folder, MODEL, EFFORT_NAMES[bot.effort], bot.instructions()[0]))
+    console.print()
+    if args.resume_last:
+        found = sessions.listing(folder, 1)
+        if found:
+            session_id = resume(bot, ui, folder, found[0]["id"], console)
+        else:
+            console.print(Text("  No earlier session in this folder.", style="dim"))
+
+    def cycle():
+        bot.permissions.cycle()
+
+    session = tui.make_session(DATA / "cli-history", tui.Completions(folder, COMMANDS),
+                               lambda: footer(bot, ui, settings), cycle)
+    interrupts, pending = 0, ""
+    while True:
         try:
-            state = connect()
-        except RuntimeError as exc:
-            console.print(Text(f"The model could not start: {exc}", style="red"))
-            console.print(Text(f"Engine log: {DATA / 'server.log'}", style="dim"))
-            return 1
-        bot = Agent(folder, settings, state["port"], state["key"], ui)
-        name, _ = bot.instructions()
-        console.print(Text(f"Ready. {EFFORT[bot.effort]}" + (f" · using {name}" if name else "")
-                           + " · /help for commands", style="dim"))
-        keys = KeyBindings()
-
-        @keys.add("escape", "enter")
-        def _(event):
-            event.current_buffer.insert_text("\n")
-
-        session = PromptSession(history=FileHistory(str(DATA / "cli-history")), key_bindings=keys)
-        interrupts = 0
-        while True:
-            try:
-                text = session.prompt("> ").strip()
-                interrupts = 0
-            except KeyboardInterrupt:
-                interrupts += 1
-                if interrupts >= 2:
-                    return 0
-                console.print(Text("Press Ctrl+C again or type /exit to quit.", style="dim"))
-                continue
-            except EOFError:
+            text = tui.prompt(session, default=watch.take()).strip()
+            interrupts = 0
+        except KeyboardInterrupt:
+            interrupts += 1
+            if interrupts >= 2:
                 return 0
-            if not text:
-                continue
-            if text.startswith("/"):
-                command, _, value = text.partition(" ")
-                value = value.strip()
-                if command in ("/exit", "/quit"):
-                    return 0
-                if command == "/help":
-                    console.print(HELP.format(effort=bot.effort), markup=False)
-                elif command == "/clear":
-                    bot.clear()
-                    console.print(Text("New conversation.", style="dim"))
-                elif command == "/think" and value in EFFORT:
-                    bot.effort = value
-                    console.print(Text(f"Thinking: {EFFORT[value]}", style="dim"))
-                elif command == "/think":
-                    console.print(Text(f"Thinking is {bot.effort}. Use /think off|low|high|xhigh.", style="dim"))
-                elif command == "/compact":
-                    try:
-                        done = bot.compact()
-                        console.print(Text("Compacted." if done else "Nothing to compact.", style="dim"))
-                    except (Interrupted, RuntimeError) as exc:
-                        ui.flush()
-                        console.print(Text(f"Compaction failed: {exc}" if isinstance(exc, RuntimeError)
-                                           else "Stopped.", style="yellow"))
-                else:
-                    console.print(Text(f"Unknown command {command}. Type /help.", style="yellow"))
-                continue
-            host = engine_core.host_state()
-            if not host or host["state"] != "ready" or host["port"] != bot.port:
-                try:
-                    state = connect()
-                    bot.port, bot.key = state["port"], state["key"]
-                except RuntimeError as exc:
-                    console.print(Text(f"The model could not start: {exc}", style="red"))
+            console.print(Text("  Press Ctrl+C again to exit", style="dim"))
+            continue
+        except EOFError:
+            return 0
+        if not text:
+            continue
+        if text.startswith("!"):
+            pending += shell(text[1:].strip(), folder, ui, console)
+            continue
+        if text.startswith("/"):
+            outcome = command(text, bot, ui, folder, console, settings, session_id)
+            if outcome == "exit":
+                return 0
+            if isinstance(outcome, tuple):  # ("resume", id) or ("turn", prompt)
+                if outcome[0] == "resume":
+                    session_id = outcome[1]
                     continue
+                text = outcome[1]
+            else:
+                continue
+        host = engine_core.host_state()
+        if not host or host["state"] != "ready" or host["port"] != bot.port:
             try:
-                bot.turn(text)
-            except Interrupted:
-                ui.flush()
-                console.print(Text("Stopped.", style="yellow"))
+                state = connect()
+                bot.port, bot.key = state["port"], state["key"]
             except RuntimeError as exc:
-                ui.flush()
-                console.print(Text(f"Error: {exc}", style="red"))
-            except KeyboardInterrupt:
-                ui.flush()
-                console.print(Text("Stopped.", style="yellow"))
-            parts = []
-            if ui.rate:
-                parts.append(f"{ui.rate:.0f} tok/s")
-            if ui.context_tokens:
-                parts.append(f"{100 * ui.context_tokens / settings['context']:.0f}% of {settings['context'] // 1024}K")
-            if parts:
-                console.print(Text(" · ".join(parts), style="dim"))
-    finally:
+                console.print(Text(f"The model could not start: {exc}", style="red"))
+                continue
+        message = attach_files(pending + text, folder, console)
+        pending = ""
+        try:
+            ui.start_turn()
+            bot.turn(message)
+        except Interrupted:
+            ui.flush()
+            console.print(Text("  ⎿  Interrupted by user", style="red"))
+            console.print()
+        except KeyboardInterrupt:
+            ui.flush()
+            console.print(Text("  ⎿  Interrupted by user", style="red"))
+            console.print()
+        except RuntimeError as exc:
+            ui.flush()
+            console.print(Text(f"  ⎿  Error: {exc}", style="red"))
+        finally:
+            ui.stop_live()
+            sessions.store(folder, session_id, bot.state())
+
+
+def shell(command_text, folder, ui, console):
+    """'!command': run it directly and keep its output for the next message."""
+    if not command_text:
+        return ""
+    console.print(render.bulleted(render.call_title("run_command", {"command": command_text}), "green"))
+    ui.spin("Running…")
+    try:
+        result = run_command(folder, command_text, 600, ui.watch.tick)
+    except KeyboardInterrupt:
         ui.stop_live()
+        console.print(Text("  ⎿  Interrupted by user", style="red"))
+        return ""
+    ui.stop_live()
+    ok = result.endswith("[exit code 0]")
+    console.print(render.tool_result("run_command", {}, result, ok))
+    console.print()
+    return f"I ran this command myself:\n$ {command_text}\n{result}\n\n"
+
+
+def resume(bot, ui, folder, session_id, console):
+    data = sessions.load(folder, session_id)
+    if not data:
+        console.print(Text("  That session could not be read.", style="red"))
+        return sessions.new_id()
+    bot.restore(data)
+    ui.context_tokens = bot.context_tokens
+    console.print(Text(f"  Resumed: {data.get('title', '')}", style="dim"))
+    shown = [m for m in bot.messages if m["role"] in ("user", "assistant") and m.get("content")][-4:]
+    for m in shown:
+        if m["role"] == "user":
+            console.print(Text("> " + render.short(sessions.typed(m["content"]) or "(attached files)", 200),
+                               style="dim"))
+        else:
+            console.print(render.answer(m["content"]))
+    console.print()
+    return session_id
+
+
+def command(text, bot, ui, folder, console, settings, session_id):
+    name, _, value = text.partition(" ")
+    value = value.strip().lower()
+    dim = lambda message: console.print(Text("  " + message, style="dim"))
+    if name in ("/exit", "/quit"):
+        return "exit"
+    if name == "/help":
+        for cmd, help_text in COMMANDS:
+            console.print(Text.assemble(("  " + cmd.ljust(14), "bold"), (help_text, "dim")))
+        console.print(Text("\n" + KEYS, style="dim"))
+    elif name == "/clear":
+        sessions.store(folder, session_id, bot.state())
+        bot.clear()
+        ui.context_tokens = 0
+        dim("New conversation. The previous one is saved; /resume brings it back.")
+        return ("resume", sessions.new_id())
+    elif name == "/compact":
+        try:
+            ui.spin("Compacting…")
+            done = bot.compact()
+            ui.stop_live()
+            ui.context_tokens = bot.context_tokens
+            dim("Compacted. The summary replaces the earlier messages." if done else "Nothing to compact.")
+        except (Interrupted, KeyboardInterrupt, RuntimeError) as exc:
+            ui.stop_live()
+            dim(f"Compaction stopped: {exc}" if isinstance(exc, RuntimeError) else "Compaction stopped.")
+    elif name == "/effort":
+        if value not in EFFORTS:
+            value = tui.menu("Thinking effort", [(k, f"{k} — {EFFORT[EFFORTS[k]]}") for k in ("off", "low", "high", "max")],
+                             default=EFFORT_NAMES[bot.effort])
+        bot.effort = EFFORTS[value]
+        dim(f"Effort set to {EFFORT_NAMES[bot.effort]} ({EFFORT[bot.effort]})")
+    elif name == "/plan":
+        bot.permissions.mode = "default" if bot.permissions.mode == "plan" else "plan"
+        dim(LABELS[bot.permissions.mode] or "Plan mode off")
+    elif name == "/permissions":
+        perms = bot.permissions
+        dim(f"Mode: {LABELS[perms.mode] or 'ask before edits and commands'} (Shift+Tab to change)")
+        if not perms.rules:
+            dim("No saved command rules for this project. Choose 'don't ask again' when approving a command.")
+        else:
+            options = [(r, f"Remove: {r}") for r in perms.rules] + [("", "Done (esc)")]
+            picked = tui.menu("Commands allowed without asking in this project:", options)
+            if picked:
+                perms.remove(picked)
+                dim(f"Removed {picked}")
+    elif name == "/init":
+        return ("turn", INIT_PROMPT)
+    elif name == "/resume":
+        found = [s for s in sessions.listing(folder) if s["id"] != session_id]
+        if not found:
+            dim("No earlier sessions in this folder.")
+        else:
+            options = [(s["id"], f"{render.short(s['title'], 60)}  ·  {render.plural(s['count'], 'message')} · {sessions.ago(s['updated'])}")
+                       for s in found] + [("", "Cancel (esc)")]
+            picked = tui.menu("Resume which session?", options)
+            if picked:
+                sessions.store(folder, session_id, bot.state())
+                return ("resume", resume(bot, ui, folder, picked, console))
+    elif name == "/model":
+        host = engine_core.host_state() or {}
+        console.print(Text.assemble(("  Model    ", "bold"), f"{MODEL} A3B abliterated · {Path(settings['directory']).name}"))
+        console.print(Text.assemble(("  Context  ", "bold"), f"{settings['context'] // 1024}K tokens · "
+                                    f"{100 * ui.context_tokens / settings['context']:.0f}% used"))
+        console.print(Text.assemble(("  Effort   ", "bold"), f"{EFFORT_NAMES[bot.effort]} ({EFFORT[bot.effort]})"))
+        console.print(Text.assemble(("  Engine   ", "bold"), f"{host.get('state', 'not running')} · llama.cpp "
+                                    f"{(engine_core.HERE / 'runtime' / 'backend.txt').read_text().strip() if (engine_core.HERE / 'runtime' / 'backend.txt').exists() else ''}"
+                                    f" · shared with the app"))
+        if ui.rate:
+            console.print(Text.assemble(("  Speed    ", "bold"), f"{ui.rate:.0f} tokens/s (last answer)"))
+    elif name == "/stats":
+        t = bot.totals
+        rate = t["completion"] / t["seconds"] if t["seconds"] else 0
+        console.print(Text.assemble(("  Turns      ", "bold"), str(t["turns"])))
+        console.print(Text.assemble(("  Read       ", "bold"), f"{t['prompt']:,} tokens"))
+        console.print(Text.assemble(("  Written    ", "bold"), f"{t['completion']:,} tokens"))
+        console.print(Text.assemble(("  Model time ", "bold"), f"{t['seconds']:.0f} s · {rate:.0f} tokens/s overall"))
+        console.print(Text.assemble(("  Context    ", "bold"), f"{100 * ui.context_tokens / settings['context']:.0f}% of "
+                                    f"{settings['context'] // 1024}K"))
+    elif name == "/todos":
+        if bot.todos:
+            console.print(render.todo_list(bot.todos))
+        else:
+            dim("No checklist yet. The model makes one for tasks with several steps.")
+    else:
+        dim(f"Unknown command {name}. Type /help.")
+    return None
+
+
+def print_mode(folder, settings, args):
+    try:
+        state = engine_core.connect(settings)
+    except RuntimeError as exc:
+        print(f"The model could not start: {exc}", file=sys.stderr)
+        return 1
+    ui = PrintUI()
+    bot = Agent(folder, settings, state["port"], state["key"], ui, Permissions(folder, args.permission_mode))
+    try:
+        bot.turn(attach_files(args.once, folder, Console(file=sys.stderr, highlight=False)))
+    except (Interrupted, KeyboardInterrupt):
+        return 130
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(ui.last.strip())
+    return 0
+
+
+def main(argv=None):
+    try:
+        return run(argv)
+    finally:
         engine_core.unregister()
 
 

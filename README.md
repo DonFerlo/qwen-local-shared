@@ -54,13 +54,22 @@ Press Ctrl+N for a new chat, Ctrl+, for settings, and Shift+Enter for a new line
 
 The installer also adds a `qwen-local` command. Open a new terminal on the PC (in VS Code too, after
 restarting it), go to a project folder and type `qwen-local`. It works on the files in that folder with the
-same model as the app: it reads and searches files, edits them, and runs PowerShell commands such as your
-tests. It asks before every edit and command: answer `y`, `n`, or `a` to allow that kind of action for the
-rest of the session. If the folder has an `AGENTS.md` or `CLAUDE.md`, it follows it.
+same model as the app: it reads and searches files, edits them, runs PowerShell commands such as your tests,
+and keeps a checklist for longer tasks. If the folder has an `AGENTS.md` or `CLAUDE.md`, it follows it.
 
-Type `/help` for commands (`/clear`, `/compact`, `/think off|low|high|xhigh`, `/exit`). Enter sends,
-Alt+Enter adds a line, and Ctrl+C stops an answer or a running command. The app and `qwen-local` share one
-copy of the model, so both can be open at once; the model unloads about 10 seconds after the last one closes.
+**Permissions.** Shift+Tab cycles the mode shown under the input: asking before every edit and command,
+accepting edits automatically, plan mode, and bypassing all questions. In plan mode it only reads; it then
+shows a plan and asks whether to carry it out. When it asks to run a command, you can allow that kind of
+command for the project from then on; `/permissions` lists and removes those rules.
+
+**Commands.** `/effort off|low|high|max` sets how much it thinks, `/plan` toggles plan mode, `/init` writes
+an `AGENTS.md`, `/resume` reopens an earlier session (`qwen-local -c` continues the last one), `/model`,
+`/stats`, `/todos`, `/clear`, `/compact` and `/exit`. Type `@` to attach a file and `!` to run a command
+yourself. `qwen-local -p "question"` answers once and exits.
+
+Enter sends, Alt+Enter adds a line, and Esc or Ctrl+C stops an answer or a running command. The app and
+`qwen-local` share one copy of the model, so both can be open at once; the model unloads about 10 seconds
+after the last one closes.
 
 ### macOS
 
