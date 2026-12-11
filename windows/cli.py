@@ -32,7 +32,8 @@ EFFORTS = {"off": "off", "low": "low", "medium": "high", "high": "high", "max": 
 EFFORT_NAMES = {"off": "off", "low": "low", "high": "high", "xhigh": "max"}
 COMMANDS = [("/help", "show commands and keys"), ("/clear", "start a new conversation"),
             ("/compact", "summarize the conversation to free context"),
-            ("/effort", "thinking level: off, low, high, max"), ("/plan", "switch plan mode on or off"),
+            ("/effort", "thinking level: off, low, high, max"),
+            ("/attempts", "tries per task: redo it if its own check fails (1-3)"), ("/plan", "switch plan mode on or off"),
             ("/permissions", "mode and saved command rules"), ("/init", "write an AGENTS.md for this project"),
             ("/resume", "continue an earlier session"), ("/model", "model and engine status"),
             ("/stats", "tokens, time and speed of this session"), ("/todos", "show the task checklist"),
@@ -368,7 +369,7 @@ def run(argv=None):
         pasted.clear()
         try:
             ui.start_turn()
-            bot.turn(message)
+            bot.ask(message)
         except Interrupted:
             ui.flush()
             console.print(Text("  ⎿  Interrupted by user", style="red"))
@@ -455,6 +456,15 @@ def command(text, bot, ui, folder, console, settings, session_id):
                              default=EFFORT_NAMES[bot.effort])
         bot.effort = EFFORTS[value]
         dim(f"Effort set to {EFFORT_NAMES[bot.effort]} ({EFFORT[bot.effort]})")
+    elif name == "/attempts":
+        value = value if value in ("1", "2", "3") else tui.menu(
+            "Attempts per task", [("1", "1 — one try (fastest)"), ("2", "2 — retry once if its check fails"),
+                                  ("3", "3 — up to three tries (slowest, most reliable)")],
+            default=str(bot.settings.get("attempts", 1)))
+        if value:
+            bot.settings["attempts"] = int(value)
+            dim(f"Attempts set to {value}" + ("" if value == "1" else ": a try that changes code but fails its own "
+                                              "check is undone and redone"))
     elif name == "/plan":
         bot.permissions.mode = "default" if bot.permissions.mode == "plan" else "plan"
         dim(LABELS[bot.permissions.mode] or "Plan mode off")
@@ -521,7 +531,7 @@ def print_mode(folder, settings, args):
     ui = PrintUI()
     bot = Agent(folder, settings, state["port"], state["key"], ui, Permissions(folder, args.permission_mode))
     try:
-        bot.turn(attach_files(args.once, folder, Console(file=sys.stderr, highlight=False)))
+        bot.ask(attach_files(args.once, folder, Console(file=sys.stderr, highlight=False)))
     except (Interrupted, KeyboardInterrupt):
         return 130
     except RuntimeError as exc:

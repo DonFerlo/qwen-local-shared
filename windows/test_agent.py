@@ -232,6 +232,106 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(copy.messages, bot.messages)
 
 
+class WorkflowTest(AgentTest):
+    """Checks after code changes, retries, the explore helper, project notes and context clearing."""
+
+    def setUp(self):
+        super().setUp()
+        (self.folder / "m.py").write_text("x = 1\n")
+
+    def checks(self, bot):
+        return [m["content"] for m in bot.messages if m["role"] == "user" and m["content"].startswith("Automatic check")]
+
+    def test_finishing_after_a_code_edit_without_running_anything_is_sent_back(self):
+        edit = ("edit_file", {"path": "m.py", "old_text": "x = 1", "new_text": "x = 2"})
+        run = ("run_command", {"command": "Write-Output ok"})
+        bot = self.make([answer(calls=[edit]), answer("Done."), answer(calls=[run]), answer("Checked.")], mode="bypass")
+        self.assertEqual(bot.turn("Set x to 2"), "Checked.")
+        self.assertEqual(len(self.checks(bot)), 1)
+        self.assertIn("m.py", self.checks(bot)[0])
+        self.assertTrue(bot.verified())
+
+    def test_a_failed_check_is_sent_back_at_most_twice(self):
+        edit = ("edit_file", {"path": "m.py", "old_text": "x = 1", "new_text": "x = 2"})
+        fail = ("run_command", {"command": "exit 1"})
+        bot = self.make([answer(calls=[edit]), answer(calls=[fail]), answer("Done."), answer("Unrelated."),
+                         answer("Final.")], mode="bypass")
+        self.assertEqual(bot.turn("Set x to 2"), "Final.")
+        self.assertEqual(len(self.checks(bot)), 2)
+        self.assertIn("failed", self.checks(bot)[0])
+        self.assertFalse(bot.verified())
+
+    def test_document_edits_need_no_check(self):
+        edit = ("edit_file", {"path": "a.txt", "old_text": "hello", "new_text": "bye"})
+        bot = self.make([answer(calls=[edit]), answer("Done.")], mode="bypass")
+        self.assertEqual(bot.turn("Edit the text"), "Done.")
+        self.assertEqual(self.checks(bot), [])
+
+    def test_attempts_undo_a_failed_try_and_start_again(self):
+        edit = ("edit_file", {"path": "m.py", "old_text": "x = 1", "new_text": "x = 2"})
+        new = ("write_file", {"path": "new.py", "content": "y = 3"})
+        fail = ("run_command", {"command": "exit 1"})
+        ok = ("run_command", {"command": "Write-Output fine"})
+        bot = self.make([answer(calls=[edit]), answer(calls=[new]), answer(calls=[fail]), answer("Done."),
+                         answer("Done."), answer("Done."),            # first try: two checks, still failing
+                         answer(calls=[ok]), answer("Nothing to change.")], mode="bypass", attempts=2)
+        self.assertEqual(bot.ask("Fix it"), "Nothing to change.")
+        self.assertEqual((self.folder / "m.py").read_text(), "x = 1\n")
+        self.assertFalse((self.folder / "new.py").exists())
+        self.assertEqual(bot.messages[0], {"role": "user", "content": "Fix it"})
+        self.assertEqual(self.checks(bot), [])  # the first try's conversation is gone
+        self.assertTrue(any(x[0] == "notice" and "Attempt 1 of 2" in x[1] for x in self.ui.log))
+
+    def test_one_attempt_keeps_a_failed_try(self):
+        edit = ("edit_file", {"path": "m.py", "old_text": "x = 1", "new_text": "x = 2"})
+        bot = self.make([answer(calls=[edit]), answer("Done."), answer("Done."), answer("Done.")], mode="bypass")
+        bot.ask("Fix it")
+        self.assertEqual((self.folder / "m.py").read_text(), "x = 2\n")
+
+    def test_explore_runs_a_helper_with_its_own_context(self):
+        bot = self.make([answer(calls=[("explore", {"question": "What does a.txt say?"})]),
+                         answer(calls=[("read_file", {"path": "a.txt"})]),     # the helper reads
+                         answer("a.txt:1 says hello."),                          # and reports
+                         answer("It says hello.")])
+        self.assertEqual(bot.turn("Look into it"), "It says hello.")
+        helper = self.server.bodies[1]
+        self.assertIn("code-search helper", helper["messages"][0]["content"])
+        self.assertEqual({t["function"]["name"] for t in helper["tools"]}, {"list_directory", "read_file", "search_files"})
+        self.assertEqual(bot.messages[2]["content"], "a.txt:1 says hello.")
+        self.assertFalse(any(m["role"] == "tool" and "1: hello" in m["content"] for m in bot.messages))
+
+    def test_searching_for_a_file_path_explains_read_file(self):
+        bot = self.make([answer(calls=[("search_files", {"query": "m.py"})]),
+                         answer(calls=[("search_files", {"query": "x = 1"})]), answer("Found it.")])
+        bot.turn("Find x")
+        self.assertIn("is a file path", bot.messages[2]["content"])
+        self.assertIn("m.py:1: x = 1", bot.messages[4]["content"])  # ordinary text searches still work
+
+    def test_save_note_appends_and_notes_reach_the_prompt(self):
+        note = ("save_note", {"note": "Run tests with py -m unittest"})
+        bot = self.make([answer(calls=[note]), answer(calls=[note]), answer("Saved."), answer("Hi.")])
+        bot.turn("Remember how to test")
+        self.assertIn("already", bot.messages[4]["content"])
+        notes = (self.folder / ".qwen" / "NOTES.md").read_text(encoding="utf-8")
+        self.assertEqual(notes.count("Run tests with py -m unittest"), 1)
+        bot.turn("hello")
+        self.assertIn("Run tests with py -m unittest", self.server.bodies[-1]["messages"][0]["content"])
+
+    def test_finishing_a_step_clears_old_tool_output_in_long_sessions(self):
+        (self.folder / "big.txt").write_text("\n".join(f"line {i} of a long file" for i in range(60)))
+        reads = [answer(calls=[("read_file", {"path": "big.txt", "start_line": i + 1})], prompt_tokens=20000)
+                 for i in range(8)]
+        done = [{"content": "Read everything", "status": "completed"}, {"content": "Fix", "status": "in_progress"}]
+        bot = self.make([*reads, answer(calls=[("todo_write", {"todos": done})], prompt_tokens=20000),
+                         answer("ok", prompt_tokens=20000)])
+        bot.turn("Read it all")
+        reads = [m["content"] for m in bot.messages if m["role"] == "tool" and m["name"] == "read_file"]
+        cleared = len(reads) - agent.KEEP_RESULTS  # the 6 latest results at the time the step finished stay
+        self.assertTrue(all(r.startswith(agent.CLEARED) for r in reads[:cleared]))
+        self.assertFalse(any(r.startswith(agent.CLEARED) for r in reads[cleared:]))
+        self.assertGreater(cleared, 0)
+
+
 class CommandTest(unittest.TestCase):
     def test_output_and_exit_code(self):
         out = run_command(tempfile.gettempdir(), "Write-Output 'zdravo čšž'; exit 3")

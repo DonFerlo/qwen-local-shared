@@ -60,7 +60,8 @@ def short(text, width=80):
 
 
 TITLES = {"read_file": "Read", "list_directory": "List", "search_files": "Search", "write_file": "Write",
-          "edit_file": "Update", "run_command": "Bash", "todo_write": "Update Todos", "exit_plan_mode": "Plan"}
+          "edit_file": "Update", "run_command": "Bash", "todo_write": "Update Todos", "exit_plan_mode": "Plan",
+          "explore": "Explore", "save_note": "Note"}
 
 
 def call_title(name, args):
@@ -69,6 +70,7 @@ def call_title(name, args):
     detail = {"read_file": args.get("path"), "list_directory": args.get("path") or ".",
               "write_file": args.get("path"), "edit_file": args.get("path"),
               "run_command": short(args.get("command", ""), 100),
+              "explore": short(args.get("question", ""), 80), "save_note": short(args.get("note", ""), 80),
               "search_files": f'pattern: "{short(args.get("query", ""), 40)}"'
                               + (f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else "")
               }.get(name)
@@ -122,6 +124,10 @@ def tool_result(name, args, result, ok, before=None, after=None):
         return elbow(short(result, 200), "red")
     if name == "read_file":
         return elbow(f"Read {plural(len(result.splitlines()), 'line')}")
+    if name == "explore":
+        return elbow(f"Reported back in {plural(len(result.split()), 'word')}")
+    if name == "save_note":
+        return elbow(result)
     if name == "list_directory":
         return elbow(f"Listed {plural(0 if result == '(empty)' else len(result.splitlines()), 'path')}")
     if name == "search_files":

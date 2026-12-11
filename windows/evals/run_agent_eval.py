@@ -23,10 +23,12 @@ sys.stdout.reconfigure(encoding="utf-8")
 import engine_core  # noqa: E402
 from agent import Agent, UI  # noqa: E402
 from agent_tasks import TASKS  # noqa: E402
+import real_tasks  # noqa: E402
 from real_tasks import TASKS as REAL_TASKS  # noqa: E402
 from permissions import Permissions  # noqa: E402
 
 LIMIT = 900  # seconds per task
+TRANSCRIPTS = None  # folder for each run's conversation, set in main()
 
 
 class Recorder(UI):
@@ -95,12 +97,19 @@ def run_task(spec, state, settings):
             return result
         bot.complete = tracked
         try:
-            answer = bot.turn(spec["prompt"]) or ""
+            answer = getattr(bot, "ask", bot.turn)(spec["prompt"]) or ""
         except Exception as exc:  # timeouts arrive as Interrupted
             error = f"{type(exc).__name__}: {exc}"[:300]
             if "WinError 100" in error or "connection" in error.lower():
                 raise EngineLost(error)
         seconds = time.monotonic() - started
+        if TRANSCRIPTS:
+            short = lambda m: {**m, "content": m["content"] if len(str(m.get("content", ""))) < 1500
+                               else m["content"][:700] + " [...] " + m["content"][-700:]}
+            TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
+            n = len(list(TRANSCRIPTS.glob(f"{spec['name']}-*.json"))) + 1
+            (TRANSCRIPTS / f"{spec['name']}-{n}.json").write_text(
+                json.dumps([short(m) for m in bot.messages], indent=1, ensure_ascii=False), encoding="utf-8")
         check = spec["check"]
         try:
             if "answer" in inspect.signature(check).parameters:
@@ -116,7 +125,25 @@ def run_task(spec, state, settings):
                     tools=ui.calls, prompt_tokens=bot.totals["prompt"], written=bot.totals["completion"],
                     peak_context=peak, error=error, notices=ui.notices, answer=answer[-600:])
     finally:
+        stop_leftovers(folder)
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def stop_leftovers(folder):
+    """Kill anything still running from this task (e.g. a hung reproduction whose shell was killed),
+    so it cannot slow down the tasks after it."""
+    import psutil
+    venv = str(Path(real_tasks.VENV_PY).parent.parent).lower()
+    for proc in psutil.process_iter(["pid", "exe", "cwd", "cmdline"]):
+        try:
+            if proc.pid == os.getpid():
+                continue
+            exe = (proc.info["exe"] or "").lower()
+            where = (proc.info["cwd"] or "").lower()
+            if str(folder).lower() in where or exe.startswith(venv):
+                proc.kill()
+        except (psutil.Error, OSError):
+            pass
 
 
 def main():
@@ -124,7 +151,9 @@ def main():
     parser.add_argument("label")
     parser.add_argument("--only", default="")
     parser.add_argument("--effort", default=None)
+    parser.add_argument("--attempts", type=int, default=1)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--resume", action="store_true", help="skip tasks already in LABEL.jsonl")
     parser.add_argument("--suite", choices=["made", "real"], default="made",
                         help="made: evals/agent_tasks.py; real: real bug fixes from evals/real_tasks.json")
     args = parser.parse_args()
@@ -132,14 +161,22 @@ def main():
     settings = engine_core.load_settings()
     if args.effort:
         settings["effort"] = args.effort
+    settings["attempts"] = args.attempts
     state = engine_core.connect(settings, lambda s, m: None, lambda: False, 900)
+    global TRANSCRIPTS
+    TRANSCRIPTS = HERE / "results" / f"{args.label}-transcripts"
     out = HERE / "results" / f"{args.label}.jsonl"
     out.parent.mkdir(exist_ok=True)
     rows = []
+    done = set()
+    if args.resume and out.exists():
+        done = {json.loads(line)["task"] for line in out.read_text(encoding="utf-8").splitlines() if line.strip()}
     try:
         for _ in range(args.repeat):
             for spec in (REAL_TASKS if args.suite == "real" else TASKS):
                 if args.only and spec["name"] not in args.only.split(","):
+                    continue
+                if spec["name"] in done:
                     continue
                 for attempt in range(3):
                     try:
