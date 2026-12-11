@@ -80,28 +80,52 @@ class SessionTest(unittest.TestCase):
 
 class RenderTest(unittest.TestCase):
     def test_tool_lines(self):
-        self.assertIn("Read(src/a.py)", text_of(render.call_title("read_file", {"path": "src/a.py"})))
-        self.assertIn("⎿  Read 2 lines", text_of(render.tool_result("read_file", {}, "1: a\n2: b", True)))
-        self.assertIn("Found 0 matches", text_of(render.tool_result("search_files", {}, "(no matches)", True)))
+        self.assertEqual("Read src/a.py", text_of(render.call_title("read_file", {"path": "src/a.py"})).strip())
+        self.assertIn("└ 2 lines", text_of(render.tool_result("read_file", {}, "1: a\n2: b", True)))
+        self.assertIn("0 matches", text_of(render.tool_result("search_files", {}, "(no matches)", True)))
         out = text_of(render.tool_result("run_command", {}, "a\nb\n[exit code 1]", False))
-        self.assertIn("exit code 1", out)
+        self.assertIn("✗ exit code 1", out)
+        self.assertIn("✓ exit code 0", text_of(render.tool_result("run_command", {}, "ok\n[exit code 0]", True)))
+        self.assertEqual('Type "Ann" into e6',
+                         text_of(render.call_title("browser_act", {"action": "type", "ref": "e6", "text": "Ann"})).strip())
+
+    def test_browser_result_shows_page_and_problems(self):
+        result = "Shop\nURL: http://localhost:3000/ · HTTP 200\nDevTools: 1 console error (see browser_devtools)\n\n# Shop"
+        out = text_of(render.tool_result("browser_open", {}, result, True))
+        self.assertIn("Shop  http://localhost:3000/", out)
+        self.assertIn("▲ 1 console error", out)
 
     def test_edit_diff_counts_and_line_numbers(self):
         out = text_of(render.tool_result("edit_file", {"path": "x.py"}, "Saved x.py", True,
                                          "a\nb\nc\n", "a\nB\nc\n"))
-        self.assertIn("Updated x.py with 1 addition and 1 removal", out)
+        self.assertIn("+1 -1", out)
         self.assertIn("2 - b", out)
         self.assertIn("2 + B", out)
 
     def test_todos(self):
         out = text_of(render.todo_list([{"content": "one", "status": "completed"},
-                                        {"content": "two", "status": "pending"}]))
-        self.assertIn("☒ one", out)
-        self.assertIn("☐ two", out)
+                                        {"content": "two", "status": "in_progress"},
+                                        {"content": "three", "status": "pending"}]))
+        self.assertIn("1/3 done", out)
+        self.assertIn("✓ one", out)
+        self.assertIn("▸ two", out)
+        self.assertIn("○ three", out)
 
     def test_declined(self):
-        self.assertIn("User rejected update to a.py",
+        self.assertIn("You declined the edit to a.py",
                       text_of(render.tool_result("edit_file", {"path": "a.py"}, "declined", False)))
+
+    def test_no_emoji_symbols(self):
+        """⏺ ⏸ ✔ ⚠ are drawn as coloured emoji in Windows Terminal."""
+        import inspect
+        import cli
+        from permissions import LABELS
+        drawn = inspect.getsource(render).split('"""', 2)[2] + inspect.getsource(cli) + str(LABELS)
+        for symbol in "⏺⏸✔⚠":           # (the render docstring names them, so it is left out)
+            self.assertNotIn(symbol, drawn)
+
+    def test_logo_is_two_rows(self):
+        self.assertEqual(len(render.logo().plain.split("\n")), 2)
 
 
 class ImageTest(unittest.TestCase):

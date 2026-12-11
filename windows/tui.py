@@ -5,22 +5,37 @@ import shutil
 from pathlib import Path
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.document import Document
+from prompt_toolkit.filters import has_completions
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.shortcuts import choice
 from prompt_toolkit.styles import Style
+from prompt_toolkit.widgets import Frame
+from prompt_toolkit.widgets.base import Border
 
 from project import SKIP
 
+ACCENT, ACCENT2, DIM, FAINT = "#8b7cf6", "#b4a9ff", "#7a7f8c", "#4b4f5a"
 STYLE = Style.from_dict({
-    "rule": "#666666", "prompt": "bold", "bottom-toolbar": "noreverse #888888 bg:default",
-    "mode-accept_edits": "#b48ead bold", "mode-plan": "#5fafaf bold", "mode-bypass": "#e06c75 bold",
-    "completion-menu": "bg:#262626 #bbbbbb", "completion-menu.completion.current": "bg:#d97757 #000000",
-    "completion-menu.meta.completion": "bg:#262626 #777777",
-    "completion-menu.meta.completion.current": "bg:#d97757 #000000",
+    "rule": FAINT, "prompt": f"bold {ACCENT}", "frame.border": "#3d3a5c", "hint": DIM, "key": ACCENT,
+    "mode-accept_edits": "#c792ea bold", "mode-plan": "#5ccfe6 bold", "mode-bypass": "#f07178 bold",
+    "meter": ACCENT, "meter.empty": FAINT, "meter.high": "#ffcb6b", "info": DIM,
+    "qmenu": "#bbbbc8", "qmenu.meta": DIM, "qmenu.current": f"bg:#2a2640 {ACCENT2} bold",
+    "qmenu.current.meta": "bg:#2a2640 #bbbbc8",
+    # choice() menus for approvals and settings
+    "selected-option": f"{ACCENT2} bold", "number": FAINT, "frame.border.choice": "#3d3a5c",
+    "completion-menu": "bg:#1e1c2e #bbbbbb", "completion-menu.completion.current": f"bg:{ACCENT} #000000",
 })
+for name, char in (("TOP_LEFT", "╭"), ("TOP_RIGHT", "╮"), ("BOTTOM_LEFT", "╰"), ("BOTTOM_RIGHT", "╯")):
+    setattr(Border, name, char)
 
 
 class EscWatch:
@@ -82,37 +97,101 @@ class Completions(Completer):
                 yield Completion("@" + path, -len(word))
 
 
-def rule():
-    return "─" * max(20, shutil.get_terminal_size().columns - 1)
+class InputBox:
+    """The message box: a rounded frame with the input, the status line right under it, and below that the
+    matching /commands or @files. It is erased after Enter; the CLI prints the message itself."""
+
+    MENU_ROWS = 8
+
+    def __init__(self, history, completer, footer, on_cycle, on_paste_image=None):
+        self.buffer = Buffer(history=FileHistory(str(history)), completer=completer, complete_while_typing=True,
+                             multiline=True)
+        keys = KeyBindings()
+
+        @keys.add("enter")
+        def _(event):
+            buffer = event.current_buffer
+            state = buffer.complete_state
+            if state and state.completions:
+                picked = state.current_completion or state.completions[0]
+                buffer.apply_completion(picked)
+                if not picked.text.startswith("/"):
+                    buffer.insert_text(" ")
+                    return
+            event.app.exit(result=buffer.text)
+
+        @keys.add("escape", "enter")
+        def _(event):
+            event.current_buffer.insert_text("\n")
+
+        @keys.add("escape", "v")
+        def _(event):
+            """Alt+V: attach the image on the clipboard (Windows Terminal keeps Ctrl+V for pasting text)."""
+            label = on_paste_image() if on_paste_image else None
+            if label:
+                event.current_buffer.insert_text(label + " ")
+
+        @keys.add("s-tab")
+        def _(event):
+            on_cycle()
+            event.app.invalidate()
+
+        @keys.add("c-c")
+        def _(event):
+            if event.current_buffer.text:
+                event.current_buffer.reset()
+            else:
+                event.app.exit(exception=KeyboardInterrupt)
+
+        @keys.add("c-d")
+        def _(event):
+            if not event.current_buffer.text:
+                event.app.exit(exception=EOFError)
+
+        def prefix(line, wrapped):
+            return [("class:prompt", "❯ ")] if line == 0 and wrapped == 0 else [("", "  ")]
+
+        body = Window(BufferControl(self.buffer), wrap_lines=True, dont_extend_height=True,
+                      height=Dimension(min=1, max=12), get_line_prefix=prefix)
+        menu = ConditionalContainer(Window(FormattedTextControl(self.menu), dont_extend_height=True),
+                                    filter=has_completions)
+        root = HSplit([Frame(body), Window(FormattedTextControl(footer), height=1, dont_extend_height=True), menu])
+        self.app = Application(layout=Layout(root, focused_element=body), key_bindings=keys, style=STYLE,
+                               full_screen=False, erase_when_done=True)
+
+    def menu(self):
+        state = self.buffer.complete_state
+        if not state:
+            return []
+        items, current = state.completions, state.complete_index or 0
+        top = max(0, min(current - self.MENU_ROWS // 2, len(items) - self.MENU_ROWS))
+        width = max((len(c.text) for c in items[top:top + self.MENU_ROWS]), default=0) + 4
+        out = []
+        for n, item in enumerate(items[top:top + self.MENU_ROWS], top):
+            on = n == current if state.complete_index is not None else n == 0
+            style = "class:qmenu.current" if on else "class:qmenu"
+            out.append((style, ("  ❯ " if on else "    ") + item.text.ljust(width)))
+            out.append((style.replace("current", "current.meta") if on else "class:qmenu.meta",
+                        item.display_meta_text or ""))
+            out.append(("", "\n"))
+        if len(items) > self.MENU_ROWS:
+            out.append(("class:hint", f"    {len(items)} matches · ↑↓ to choose · enter to pick\n"))
+        return out[:-1] if out and out[-1] == ("", "\n") else out
+
+    def ask(self, default=""):
+        self.buffer.reset(Document(default, len(default)))
+        text = self.app.run()
+        if text.strip():
+            self.buffer.history.append_string(text)
+        return text
 
 
 def make_session(history, completer, footer, on_cycle, on_paste_image=None):
-    keys = KeyBindings()
-
-    @keys.add("escape", "v")
-    def _(event):
-        """Alt+V: attach the image on the clipboard (Windows Terminal keeps Ctrl+V for pasting text)."""
-        label = on_paste_image() if on_paste_image else None
-        if label:
-            event.current_buffer.insert_text(label + " ")
-
-    @keys.add("escape", "enter")
-    def _(event):
-        event.current_buffer.insert_text("\n")
-
-    @keys.add("s-tab")
-    def _(event):
-        on_cycle()
-        event.app.invalidate()
-
-    return PromptSession(history=FileHistory(str(history)), completer=completer, complete_while_typing=True,
-                         key_bindings=keys, style=STYLE, bottom_toolbar=lambda: footer(),
-                         reserve_space_for_menu=6)
+    return InputBox(history, completer, footer, on_cycle, on_paste_image)
 
 
 def prompt(session, default=""):
-    message = FormattedText([("class:rule", rule() + "\n"), ("class:prompt", "> ")])
-    return session.prompt(message, default=default)
+    return session.ask(default)
 
 
 def menu(message, options, default=None):
@@ -123,7 +202,8 @@ def menu(message, options, default=None):
     def _(event):
         event.app.exit(result=options[-1][0])
 
-    return choice(message, options=options, default=default, style=STYLE, symbol="❯", key_bindings=keys)
+    return choice(FormattedText([("bold", message)]), options=options, default=default, style=STYLE, symbol="❯",
+                  key_bindings=keys)
 
 
 def ask_text(message):

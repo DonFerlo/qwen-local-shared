@@ -40,9 +40,10 @@ COMMANDS = [("/help", "show commands and keys"), ("/clear", "start a new convers
             ("/exit", "quit")]
 VERBS = ("Thinking", "Pondering", "Working", "Computing", "Reasoning", "Cooking", "Brewing", "Crunching",
          "Mulling", "Tinkering", "Churning", "Considering")
-KEYS = """Keys: Enter sends · Alt+Enter new line · Shift+Tab cycles modes · Esc or Ctrl+C stops an answer
-      @path attaches a file or image · Alt+V pastes an image · !command runs a command yourself
-      Ctrl+C twice or /exit quits"""
+KEYS = [("enter", "send"), ("alt+enter", "new line"), ("shift+tab", "cycle modes: edits, plan, bypass"),
+        ("esc", "stop an answer or command"), ("@path", "attach a file or image"), ("alt+v", "paste an image"),
+        ("!cmd", "run a command yourself"), ("ctrl+c ×2", "quit")]
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 class Spinner:
@@ -56,19 +57,22 @@ class Spinner:
 
     def __rich__(self):
         self.frame += 1
-        star = "✻✶✳✢·✢✳✶"[self.frame // 3 % 8]
-        line = Text(star + " ", style=render.ACCENT)
-        line.append(self.label or f"{self.verb}…", style=render.ACCENT)
-        detail = f" ({time.monotonic() - self.started:.0f}s"
+        line = Text(SPIN[self.frame % len(SPIN)] + " ", style=render.ACCENT)
+        label = self.label or ("Writing…" if self.ui.content else f"{self.verb}…")
+        line.append(label, style=f"bold {render.ACCENT2}")
+        detail = f"  {time.monotonic() - self.started:.0f}s"
         if self.ui.tokens and not self.label:
-            detail += f" · ↓ {self.ui.tokens} tokens"
-        line.append(detail + " · esc to interrupt)", style="dim")
+            detail += f" · {self.ui.tokens:,} tokens"
+        line.append(detail, style=render.DIM)
+        line.append("  esc to stop", style=render.FAINT)
         parts = []
         if self.ui.content:
             rows = max(3, shutil.get_terminal_size().lines - 6)
-            parts.append(render.bulleted(Text("\n".join(self.ui.content.splitlines()[-rows:]))))
+            parts.append(render.bulleted(Text("\n".join(self.ui.content.splitlines()[-rows:])), render.ACCENT,
+                                         render.ANSWER))
         elif self.ui.thought and not self.label:
-            parts.append(Text("  " + render.short(self.ui.thought.strip().splitlines()[-1], 100), style="dim italic"))
+            parts.append(Text("  " + render.short(self.ui.thought.strip().splitlines()[-1], 110),
+                              style=f"italic {render.FAINT}"))
         return Group(*parts, line)
 
 
@@ -86,6 +90,7 @@ class Terminal(UI):
 
     # live spinner ---------------------------------------------------------------------------------------------
     def spin(self, label=None):
+        self.spin_label = label
         if self.live is None:
             self.live = Live(Spinner(self, label), console=self.console, transient=True, refresh_per_second=12)
             self.live.start()
@@ -132,7 +137,7 @@ class Terminal(UI):
         self.stop_live()
         self.end_thought()
         if self.thought_seconds >= 1:
-            self.console.print(Text(f"✻ Thought for {self.thought_seconds:.0f}s", style="dim italic"))
+            self.console.print(render.thought(self.thought_seconds))
         self.thought_seconds = 0.0
         if content.strip():
             self.console.print(render.answer(content))
@@ -153,15 +158,18 @@ class Terminal(UI):
         if name in ("edit_file", "write_file"):
             self.before[id(args)] = self.read_before(args)
         if name == "run_command":
-            self.console.print(render.bulleted(render.call_title(name, args), "green"))
+            self.console.print(render.bulleted(render.call_title(name, args), render.ACCENT))
             self.spin("Running…")
+        elif name.startswith("browser_") or name in ("web_search", "read_page"):
+            self.spin("Browsing…" if name.startswith("browser_") else "Searching…" if name == "web_search"
+                      else "Reading…")
 
     def tool_finished(self, name, args, result, ok):
         self.stop_live()
         before = self.before.pop(id(args), None)
         after = self.read_before(args) if name in ("edit_file", "write_file") and ok else None
         if name != "run_command" or result == "declined" or result == "plan mode":
-            self.console.print(render.bulleted(render.call_title(name, args), "green" if ok else "red"))
+            self.console.print(render.bulleted(render.call_title(name, args), render.OK if ok else render.ERROR))
         self.console.print(render.tool_result(name, args, result, ok, before, after))
         self.console.print()
         self.spin()
@@ -200,18 +208,22 @@ class Terminal(UI):
     def todos(self, items):
         self.stop_live()
         self.end_thought()
-        self.console.print(render.bulleted(Text("Update Todos", style="bold"), "green"))
+        self.console.print(render.bulleted(Text("Checklist", style="bold"), render.ACCENT))
         self.console.print(render.todo_list(items))
         self.console.print()
         self.spin()
 
     def mode_changed(self, mode):
         self.stop_live()
-        self.console.print(Text("  " + (LABELS[mode] or "Back to asking for each edit and command"), style="dim"))
+        self.console.print(Text("  " + (LABELS[mode] or "Back to asking before edits and commands"),
+                                style=render.MODE_STYLE.get(mode, render.DIM)))
 
     def notice(self, text):
         self.flush()
-        self.console.print(Text("  " + text, style="yellow"))
+        warning = text.startswith(("Stopped", "Error"))
+        self.console.print(Text(("  ▲ " if warning else "  · ") + text, style=render.WARN if warning else render.DIM))
+        if not warning:
+            self.spin(getattr(self, "spin_label", None))
 
     def stats(self, timings, context_tokens, usage):
         self.rate = timings.get("predicted_per_second") or self.rate
@@ -246,28 +258,35 @@ def attach_files(text, folder, console, images=()):
             except ValueError as exc:
                 console.print(Text(f"  {rel}: {exc}", style="red"))
                 continue
-            console.print(render.bulleted(Text.assemble(("Read", "bold"), f"({rel})"), "green"))
-            console.print(render.elbow("Attached image"))
+            console.print(render.bulleted(Text.assemble(("Attach", "bold"), f" {rel}"), render.OK))
+            console.print(render.elbow("image"))
         elif path.is_file() and path.is_relative_to(folder):
             try:
                 content = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             attached.append(f"[File: {rel}]\n{content[:60000]}\n[End file]")
-            console.print(render.bulleted(Text.assemble(("Read", "bold"), f"({rel})"), "green"))
-            console.print(render.elbow(f"Read {render.plural(len(content.splitlines()), 'line')}"))
+            console.print(render.bulleted(Text.assemble(("Attach", "bold"), f" {rel}"), render.OK))
+            console.print(render.elbow(render.plural(len(content.splitlines()), "line")))
     return engine_core.with_images("\n\n".join([*attached, text]) if attached else text, images)
 
 
 def footer(bot, ui, settings):
     width = shutil.get_terminal_size().columns - 1
     mode = bot.permissions.mode
-    left = [(f"class:mode-{mode}", LABELS[mode] + " (shift+tab to cycle)")] if LABELS[mode] else \
-        [("", "  ? /help for commands · shift+tab for modes")]
-    pct = 100 * ui.context_tokens / settings["context"] if ui.context_tokens else 0
-    right = f"{MODEL} · effort {EFFORT_NAMES[bot.effort]} · {pct:.0f}% context"
-    pad = max(1, width - sum(len(t) for _, t in left) - len(right))
-    return [("class:rule", "─" * width + "\n"), *left, ("", " " * pad + right)]
+    if LABELS[mode]:
+        left = [(f"class:mode-{mode}", "  " + LABELS[mode]), ("class:hint", "  shift+tab")]
+    else:
+        left = [("class:key", "  /"), ("class:hint", " commands  "), ("class:key", "@"), ("class:hint", " files  "),
+                ("class:key", "!"), ("class:hint", " shell  "), ("class:key", "shift+tab"), ("class:hint", " modes")]
+    fraction = ui.context_tokens / settings["context"] if ui.context_tokens else 0
+    bar = render.meter(fraction)
+    filled = bar.count("▰")
+    right = [("class:info", f"{MODEL} · {EFFORT_NAMES[bot.effort]}" + (" · tor" if settings.get("tor") else "") + "  "),
+             ("class:meter.high" if fraction > .7 else "class:meter", bar[:filled]),
+             ("class:meter.empty", bar[filled:]), ("class:info", f" {100 * fraction:.0f}% ")]
+    pad = max(1, width - sum(len(t) for _, t in left) - sum(len(t) for _, t in right))
+    return [*left, ("", " " * pad), *right]
 
 
 def run(argv=None):
@@ -285,7 +304,7 @@ def run(argv=None):
     settings = load_settings()
     if args.once:
         return print_mode(folder, settings, args)
-    console = Console(highlight=False)
+    console = Console(highlight=False, theme=render.THEME)
     watch = tui.EscWatch()
     ui = Terminal(console, folder, watch)
 
@@ -302,7 +321,6 @@ def run(argv=None):
     bot = Agent(folder, settings, state["port"], state["key"], ui, Permissions(folder, args.permission_mode))
     session_id = sessions.new_id()
     console.print(render.welcome(folder, MODEL, EFFORT_NAMES[bot.effort], bot.instructions()[0]))
-    console.print()
     if args.resume_last:
         found = sessions.listing(folder, 1)
         if found:
@@ -342,6 +360,7 @@ def run(argv=None):
             return 0
         if not text:
             continue
+        console.print(render.you(text))
         if text.startswith("!"):
             pending += shell(text[1:].strip(), folder, ui, console)
             continue
@@ -367,20 +386,17 @@ def run(argv=None):
         message = attach_files(pending + text, folder, console, pasted)
         pending = ""
         pasted.clear()
+        started, written = time.monotonic(), bot.totals["completion"]
         try:
             ui.start_turn()
             bot.turn(message)
-        except Interrupted:
+            console.print(render.turn_stats(time.monotonic() - started, bot.totals["completion"] - written, ui.rate))
+        except (Interrupted, KeyboardInterrupt):
             ui.flush()
-            console.print(Text("  ⎿  Interrupted by user", style="red"))
-            console.print()
-        except KeyboardInterrupt:
-            ui.flush()
-            console.print(Text("  ⎿  Interrupted by user", style="red"))
-            console.print()
+            console.print(render.elbow("Stopped. Tell it what to do differently, or just carry on.", render.WARN))
         except RuntimeError as exc:
             ui.flush()
-            console.print(Text(f"  ⎿  Error: {exc}", style="red"))
+            console.print(render.elbow(f"Error: {exc}", render.ERROR))
         finally:
             ui.stop_live()
             sessions.store(folder, session_id, bot.state())
@@ -390,13 +406,13 @@ def shell(command_text, folder, ui, console):
     """'!command': run it directly and keep its output for the next message."""
     if not command_text:
         return ""
-    console.print(render.bulleted(render.call_title("run_command", {"command": command_text}), "green"))
+    console.print(render.bulleted(render.call_title("run_command", {"command": command_text}), render.ACCENT))
     ui.spin("Running…")
     try:
         result = run_command(folder, command_text, 600, ui.watch.tick)
     except KeyboardInterrupt:
         ui.stop_live()
-        console.print(Text("  ⎿  Interrupted by user", style="red"))
+        console.print(render.elbow("Stopped", render.WARN))
         return ""
     ui.stop_live()
     ok = result.endswith("[exit code 0]")
@@ -412,12 +428,11 @@ def resume(bot, ui, folder, session_id, console):
         return sessions.new_id()
     bot.restore(data)
     ui.context_tokens = bot.context_tokens
-    console.print(Text(f"  Resumed: {data.get('title', '')}", style="dim"))
+    console.print(Text.assemble(("  Resumed ", render.DIM), (data.get("title", ""), f"bold {render.ACCENT2}")))
     shown = [m for m in bot.messages if m["role"] in ("user", "assistant") and m.get("content")][-4:]
     for m in shown:
         if m["role"] == "user":
-            console.print(Text("> " + render.short(sessions.typed(m["content"]) or "(attached files)", 200),
-                               style="dim"))
+            console.print(render.you(render.short(sessions.typed(m["content"]) or "(attached files)", 200)))
         else:
             console.print(render.answer(m["content"]))
     console.print()
@@ -427,13 +442,17 @@ def resume(bot, ui, folder, session_id, console):
 def command(text, bot, ui, folder, console, settings, session_id):
     name, _, value = text.partition(" ")
     value = value.strip().lower()
-    dim = lambda message: console.print(Text("  " + message, style="dim"))
+    dim = lambda message: console.print(Text("  " + message, style=render.DIM))
     if name in ("/exit", "/quit"):
         return "exit"
     if name == "/help":
+        console.print(Text("  Commands", style=f"bold {render.ACCENT2}"))
         for cmd, help_text in COMMANDS:
-            console.print(Text.assemble(("  " + cmd.ljust(14), "bold"), (help_text, "dim")))
-        console.print(Text("\n" + KEYS, style="dim"))
+            console.print(Text.assemble(("    " + cmd.ljust(14), render.ACCENT), (help_text, render.DIM)))
+        console.print(Text("\n  Keys", style=f"bold {render.ACCENT2}"))
+        for key, help_text in KEYS:
+            console.print(Text.assemble(("    " + key.ljust(14), render.ACCENT), (help_text, render.DIM)))
+        console.print()
     elif name == "/clear":
         sessions.store(folder, session_id, bot.state())
         bot.clear()
@@ -496,24 +515,28 @@ def command(text, bot, ui, folder, console, settings, session_id):
                 return ("resume", resume(bot, ui, folder, picked, console))
     elif name == "/model":
         host = engine_core.host_state() or {}
-        console.print(Text.assemble(("  Model    ", "bold"), f"{MODEL} A3B abliterated · {Path(settings['directory']).name}"))
-        console.print(Text.assemble(("  Context  ", "bold"), f"{settings['context'] // 1024}K tokens · "
-                                    f"{100 * ui.context_tokens / settings['context']:.0f}% used"))
-        console.print(Text.assemble(("  Effort   ", "bold"), f"{EFFORT_NAMES[bot.effort]} ({EFFORT[bot.effort]})"))
-        console.print(Text.assemble(("  Engine   ", "bold"), f"{host.get('state', 'not running')} · llama.cpp "
-                                    f"{(engine_core.HERE / 'runtime' / 'backend.txt').read_text().strip() if (engine_core.HERE / 'runtime' / 'backend.txt').exists() else ''}"
-                                    f" · shared with the app"))
+        backend = engine_core.HERE / "runtime" / "backend.txt"
+        fraction = ui.context_tokens / settings["context"]
+        pairs = [("Model", f"{MODEL} A3B abliterated · {Path(settings['directory']).name}"),
+                 ("Context", f"{render.meter(fraction)} {100 * fraction:.0f}% of {settings['context'] // 1024}K tokens"),
+                 ("Effort", f"{EFFORT_NAMES[bot.effort]} ({EFFORT[bot.effort]})"),
+                 ("Engine", f"{host.get('state', 'not running')} · llama.cpp "
+                            f"{backend.read_text().strip() if backend.exists() else ''} · shared with the app"),
+                 ("Browser", "private Brave · through Tor" if settings.get("tor") else "private Brave · direct")]
         if ui.rate:
-            console.print(Text.assemble(("  Speed    ", "bold"), f"{ui.rate:.0f} tokens/s (last answer)"))
+            pairs.append(("Speed", f"{ui.rate:.0f} tokens/s (last answer)"))
+        console.print(render.rows(pairs))
+        console.print()
     elif name == "/stats":
         t = bot.totals
         rate = t["completion"] / t["seconds"] if t["seconds"] else 0
-        console.print(Text.assemble(("  Turns      ", "bold"), str(t["turns"])))
-        console.print(Text.assemble(("  Read       ", "bold"), f"{t['prompt']:,} tokens"))
-        console.print(Text.assemble(("  Written    ", "bold"), f"{t['completion']:,} tokens"))
-        console.print(Text.assemble(("  Model time ", "bold"), f"{t['seconds']:.0f} s · {rate:.0f} tokens/s overall"))
-        console.print(Text.assemble(("  Context    ", "bold"), f"{100 * ui.context_tokens / settings['context']:.0f}% of "
-                                    f"{settings['context'] // 1024}K"))
+        fraction = ui.context_tokens / settings["context"]
+        console.print(render.rows([("Turns", str(t["turns"])), ("Read", f"{t['prompt']:,} tokens"),
+                                   ("Written", f"{t['completion']:,} tokens"),
+                                   ("Model time", f"{t['seconds']:.0f} s · {rate:.0f} tokens/s overall"),
+                                   ("Context", f"{render.meter(fraction)} {100 * fraction:.0f}% of "
+                                               f"{settings['context'] // 1024}K")]))
+        console.print()
     elif name == "/todos":
         if bot.todos:
             console.print(render.todo_list(bot.todos))
