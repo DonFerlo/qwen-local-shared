@@ -17,6 +17,8 @@ import psutil
 from engine_core import COMPACT_PROMPT, sampling, xml_calls
 from permissions import Permissions, command_prefix
 from project import SCHEMA as FILE_TOOLS, run_tool, tool
+import browser
+import web_access
 
 RUN_COMMAND = tool("run_command", "Run one Windows PowerShell command in the project folder. Use it for tests, "
                    "builds, git status and similar checks. Returns the output and exit code. timeout is in seconds "
@@ -31,9 +33,10 @@ TODO_WRITE = {"type": "function", "function": {
             "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}}}}}}}}
 EXIT_PLAN = tool("exit_plan_mode", "Plan mode only: present your finished plan (Markdown, numbered steps) for the "
                  "user to approve before you change anything.", ["plan"], plan="string")
-TOOLS = [*FILE_TOOLS, RUN_COMMAND, TODO_WRITE]
+WEB_TOOLS = [*web_access.SCHEMA, *browser.SCHEMA]
+TOOLS = [*FILE_TOOLS, RUN_COMMAND, TODO_WRITE, *WEB_TOOLS]
 PLAN_TOOLS = [t for t in FILE_TOOLS if t["function"]["name"] in ("list_directory", "read_file", "search_files")]
-PLAN_TOOLS += [TODO_WRITE, EXIT_PLAN]
+PLAN_TOOLS += [TODO_WRITE, *WEB_TOOLS, EXIT_PLAN]
 NAMES = {t["function"]["name"] for t in [*TOOLS, EXIT_PLAN]}
 MAX_STEPS = 60
 MAX_REPEATS = 4
@@ -257,6 +260,10 @@ class Agent:
                   "ask how to proceed instead of retrying it. For tasks with three or more steps, keep a checklist "
                   "with todo_write. When you finish, say briefly what you changed and what you checked. Use Markdown "
                   "and fenced code blocks.\nToday is " + dt.date.today().strftime("%A, %d %B %Y") + ".")
+        prompt += ("\n\nYou can search the web with web_search and read pages with read_page when the task needs "
+                   "current information or documentation. " + browser.PROMPT)
+        if self.settings.get("tor"):
+            prompt += " The browser goes through Tor, so pages load slowly and some sites block it."
         if self.permissions.mode == "plan":
             prompt += ("\n\nPlan mode is on. You may only read and search files; do not edit files or run commands. "
                        "Investigate what you need, then call exit_plan_mode with a concise numbered plan; put the plan "
@@ -430,7 +437,13 @@ class Agent:
                 return "The user declined this action. Ask them how to proceed.", True
         self.ui.tool_started(name, args)
         try:
-            if name == "run_command":
+            if name in web_access.NAMES:
+                result, ok = self.web(name, args), True
+            elif name in browser.NAMES:
+                result = browser.run_browser_tool(name, args, tor=bool(self.settings.get("tor")),
+                                                  limit=self.page_limit(), tick=self.ui.tick, status=self.ui.notice)
+                ok = True
+            elif name == "run_command":
                 result = run_command(self.folder, args["command"], args.get("timeout", 120), self.ui.tick)
                 ok = result.endswith("[exit code 0]")
             else:
@@ -441,6 +454,32 @@ class Agent:
             result, ok = f"Error: {exc}", False
         self.ui.tool_finished(name, args, result, ok)
         return result, False
+
+    def page_limit(self):
+        """At most a quarter of the context for one page or DevTools panel (about 3.2 characters a token)."""
+        return int(self.settings["context"] * 3.2 / 4)
+
+    def web(self, name, args):
+        """web_search and read_page, in a thread so Esc still stops the turn."""
+        cancelled, box = threading.Event(), {}
+
+        def work():
+            try:
+                box["result"] = web_access.run_web_tool(name, args, cancelled, self.page_limit())
+            except Exception as exc:
+                box["error"] = exc
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        try:
+            while worker.is_alive():
+                self.ui.tick()
+                worker.join(.05)
+        except KeyboardInterrupt:
+            cancelled.set()
+            raise
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
 
     def search_hint(self, query):
         """The model sometimes searches for a file path as if it were text; say how to do what it meant."""

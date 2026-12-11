@@ -15,6 +15,7 @@ from engine_core import (COMPACT_PROMPT, DATA, DEFAULTS, EFFORT, HERE, MODELS, O
                          SERVER, read, sampling, save, verified_model)
 from project import SCHEMA
 from web_access import SCHEMA as WEB_SCHEMA
+import browser
 
 
 class Engine(QObject):
@@ -132,7 +133,7 @@ def estimate_tokens(chat, settings, extra=""):
 
 
 def tools(chat, settings):
-    return [*(SCHEMA if chat["folder"] else []), *(WEB_SCHEMA if settings.get("web") else [])]
+    return [*(SCHEMA if chat["folder"] else []), *([*WEB_SCHEMA, *browser.SCHEMA] if settings.get("web") else [])]
 
 
 def request_body(chat, settings):
@@ -146,7 +147,9 @@ def request_body(chat, settings):
                    "without asking, when the answer depends on current or recent information (news, releases, "
                    "prices, sports, who holds a role now) or on facts you are unsure of. Read a page when a "
                    "snippet is not enough. Answer directly, without tools, for general knowledge, reasoning, "
-                   "writing and code.")
+                   "writing and code. " + browser.PROMPT)
+        if settings.get("tor"):
+            prompt += " The browser goes through Tor, so pages load slowly and some sites block it."
     if chat.get("summary"):
         prompt += ("\n\nSummary of the earlier part of this conversation (those messages are no longer shown):\n"
                    + chat["summary"])

@@ -9,7 +9,9 @@ from engine_core import DATA, read, save
 MODES = ("default", "accept_edits", "plan", "bypass")
 LABELS = {"default": "", "accept_edits": "⏵⏵ accept edits on", "plan": "⏸ plan mode on",
           "bypass": "⏵⏵ bypass permissions on"}
-READ_TOOLS = {"list_directory", "read_file", "search_files", "todo_write"}
+# Reading and the private browser need no approval: the browser has no logins and cannot touch the project.
+READ_TOOLS = {"list_directory", "read_file", "search_files", "todo_write", "web_search", "read_page",
+              "browser_open", "browser_act", "browser_snapshot", "browser_devtools"}
 EDIT_TOOLS = {"write_file", "edit_file"}
 # A saved rule never matches a command that chains, pipes, redirects or substitutes: "py -m unittest; del x"
 # must not run because "py -m unittest" was allowed.

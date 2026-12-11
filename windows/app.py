@@ -22,6 +22,7 @@ from engine import (COMPACT_AT, DATA, DEFAULTS, EFFORT, HERE, OLD_MODEL_DIRS, OL
 from images import image_data
 from project import attachment, run_tool
 from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
+from browser import NAMES as BROWSER_TOOLS, run_browser_tool
 from urllib.parse import urlsplit
 
 from widgets import (THEME, Composer, Disclosure, Markdown, Settings, Spinner, button, glyph, glyph_label, icon,
@@ -107,7 +108,8 @@ def stylesheet(app):
 
 EFFORT_ICON = {"off": "bolt", "low": "bulb", "high": "bulb", "xhigh": "bulb"}
 TOOL_ICON = dict(list_directory="folder", read_file="doc", search_files="search", write_file="edit",
-                 edit_file="edit", web_search="globe", read_page="link")
+                 edit_file="edit", web_search="globe", read_page="link", browser_open="globe",
+                 browser_act="globe", browser_snapshot="globe", browser_devtools="settings")
 
 
 def tool_label(name, args):
@@ -115,6 +117,16 @@ def tool_label(name, args):
     if name == "read_page":
         url = urlsplit(str(args.get("url", "")))
         return "Read " + ((url.netloc + url.path.rstrip("/")) or str(args.get("url", "page")))[:70]
+    if name == "browser_open":
+        url = urlsplit(str(args.get("url", "")))
+        return "Opened " + ((url.netloc + url.path.rstrip("/")) or str(args.get("url", "page")))[:70] + " in the browser"
+    if name == "browser_act":
+        return ("Browser: " + " ".join(str(args[k]) for k in ("action", "ref") if args.get(k))
+                + (f" “{str(args['text'])[:40]}”" if args.get("text") else ""))
+    if name == "browser_snapshot":
+        return f"Looked for “{args['find']}” on the page" if args.get("find") else "Looked at the page"
+    if name == "browser_devtools":
+        return f"DevTools: {args.get('panel', '')}"
     return {"list_directory": f"Listed {path}", "read_file": f"Read {path}",
             "search_files": f"Searched for “{args.get('query', '')}”",
             "write_file": f"Wrote {path}", "edit_file": f"Edited {path}",
@@ -139,6 +151,7 @@ def file_icon(file):
 
 class Window(QMainWindow):
     tool_done = Signal(str, str)
+    tool_status = Signal(str, str)
     web_done = Signal(str, object, str)
     focus_state = Signal(object)
 
@@ -175,6 +188,7 @@ class Window(QMainWindow):
         self.web_done.connect(self.web_result)
         self.engine.status.connect(self.model_status)
         self.tool_done.connect(self.tool_result)
+        self.tool_status.connect(self.tool_phase)
         self.setWindowTitle("Qwen Local")
         self.setWindowIcon(icon())
         self.resize(1060, 740)
@@ -1027,6 +1041,7 @@ class Window(QMainWindow):
         self.needs_approval = write and not self.settings["auto_approve"] and self.active not in self.allowed
         self.phase = ("Waiting for your approval…" if self.needs_approval else "Searching the web…"
                       if fn["name"] == "web_search" else "Reading a web page…" if fn["name"] == "read_page"
+                      else "Using the browser…" if fn["name"] in BROWSER_TOOLS
                       else "Using project tools…")
         self.refresh()
         if not self.needs_approval:
@@ -1081,6 +1096,13 @@ class Window(QMainWindow):
                 args = json.loads(fn["arguments"])
                 if fn["name"] in WEB_TOOLS:
                     output = run_web_tool(fn["name"], args, cancelled, limit)
+                elif fn["name"] in BROWSER_TOOLS:
+                    def tick():
+                        if cancelled.is_set():
+                            raise InterruptedError("Stopped")
+                    output = run_browser_tool(fn["name"], args, tor=bool(self.settings.get("tor")),
+                                              limit=min(limit, 40000), tick=tick,
+                                              status=lambda text: self.tool_status.emit(epoch, text))
                 elif not folder:
                     raise ValueError("No project folder is connected.")
                 else:
@@ -1089,6 +1111,11 @@ class Window(QMainWindow):
                 output = "Error: " + str(exc)
             self.tool_done.emit(epoch, output[:40000])
         threading.Thread(target=task, daemon=True).start()
+
+    def tool_phase(self, epoch, text):
+        if epoch == self.epoch and self.working:
+            self.phase = text
+            self.refresh()
 
     def tool_result(self, epoch, result):
         if epoch != self.epoch or not self.active or not self.pending:

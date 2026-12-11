@@ -33,6 +33,7 @@ EFFORT_NAMES = {"off": "off", "low": "low", "high": "high", "xhigh": "max"}
 COMMANDS = [("/help", "show commands and keys"), ("/clear", "start a new conversation"),
             ("/compact", "summarize the conversation to free context"),
             ("/effort", "thinking level: off, low, high, max"), ("/plan", "switch plan mode on or off"),
+            ("/tor", "send the model's browser through Tor: on or off"),
             ("/permissions", "mode and saved command rules"), ("/init", "write an AGENTS.md for this project"),
             ("/resume", "continue an earlier session"), ("/model", "model and engine status"),
             ("/stats", "tokens, time and speed of this session"), ("/todos", "show the task checklist"),
@@ -455,6 +456,17 @@ def command(text, bot, ui, folder, console, settings, session_id):
                              default=EFFORT_NAMES[bot.effort])
         bot.effort = EFFORTS[value]
         dim(f"Effort set to {EFFORT_NAMES[bot.effort]} ({EFFORT[bot.effort]})")
+    elif name == "/tor":
+        if value not in ("on", "off"):
+            value = tui.menu("Model's browser", [("on", "on — through Tor: hides your IP, slower, some sites block it"),
+                                                  ("off", "off — fast, private profile, your normal IP")],
+                             default="on" if settings.get("tor") else "off")
+        if value in ("on", "off"):
+            settings["tor"] = value == "on"
+            engine_core.save(engine_core.DATA / "settings.json",
+                             engine_core.read(engine_core.DATA / "settings.json", {}) | {"tor": settings["tor"]})
+            dim("The browser now goes through Tor (it starts on first use)." if settings["tor"]
+                else "Tor off. The browser uses your normal connection.")
     elif name == "/plan":
         bot.permissions.mode = "default" if bot.permissions.mode == "plan" else "plan"
         dim(LABELS[bot.permissions.mode] or "Plan mode off")

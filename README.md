@@ -40,6 +40,15 @@ itself never leave the PC. Links you paste are read before it answers; it reads 
 and text pages. Search queries go to Exa. Turn this off in Settings → General for fully
 offline chat.
 
+**Browser.** To test or use a website, Qwen drives a hidden Brave with a fresh, empty profile (none
+of your logins, cookies or history), including apps on this PC such as `localhost:3000`. It opens
+pages, clicks, types, picks options and goes back, and reads what DevTools shows: console errors,
+every network request with its headers and body, cookies and storage, load timings, security headers,
+and the result of JavaScript it runs in the page. Ask "what is this site about?" and then "test it".
+Settings → General (or `/tor on` in the terminal) sends this browser through Tor, which hides your IP
+but is slower; the Tor Expert Bundle is downloaded from torproject.org on first use. Web search and
+page reading do not go through Tor. The browser closes after 10 idle minutes.
+
 The model gets a 96K-token context by default. 128K is available in Settings → Model, but on an 8 GB
 graphics card with MTP on it no longer fits on the card and is about 30% slower. The meter next to the
 thinking level shows how much is used. When a conversation nears the limit, Qwen summarizes the
@@ -63,7 +72,7 @@ Press Ctrl+N for a new chat, Ctrl+, for settings, and Shift+Enter for a new line
 The installer also adds a `qwen-local` command. Open a new terminal on the PC (in VS Code too, after
 restarting it), go to a project folder and type `qwen-local`. It works on the files in that folder with the
 same model as the app: it reads and searches files, edits them, runs PowerShell commands such as your tests,
-and keeps a checklist for longer tasks. If the folder has an `AGENTS.md` or `CLAUDE.md`, it follows it.
+keeps a checklist for longer tasks, and searches the web and uses the browser above. If the folder has an `AGENTS.md` or `CLAUDE.md`, it follows it.
 
 **Permissions.** Shift+Tab cycles the mode shown under the input: asking before every edit and command,
 accepting edits automatically, plan mode, and bypassing all questions. In plan mode it only reads; it then
@@ -75,7 +84,8 @@ the real model (`AGENT_DIR=<folder with another agent.py>` compares versions). A
 (grep/glob tools, read-before-edit, skills, longer instructions) passed the same tasks but took 60% longer,
 so the simpler agent stays.
 
-**Commands.** `/effort off|low|high|max` sets how much it thinks, `/plan` toggles plan mode, `/init` writes
+**Commands.** `/effort off|low|high|max` sets how much it thinks, `/plan` toggles plan mode, `/tor on|off`
+switches the browser's Tor route, `/init` writes
 an `AGENTS.md`, `/resume` reopens an earlier session (`qwen-local -c` continues the last one), `/model`,
 `/stats`, `/todos`, `/clear`, `/compact` and `/exit`. Type `@` to attach a file or image, Alt+V to paste a screenshot, and `!` to run a command
 yourself. `qwen-local -p "question"` answers once and exits.

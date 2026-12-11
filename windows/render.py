@@ -60,7 +60,9 @@ def short(text, width=80):
 
 
 TITLES = {"read_file": "Read", "list_directory": "List", "search_files": "Search", "write_file": "Write",
-          "edit_file": "Update", "run_command": "Bash", "todo_write": "Update Todos", "exit_plan_mode": "Plan"}
+          "edit_file": "Update", "run_command": "Bash", "todo_write": "Update Todos", "exit_plan_mode": "Plan",
+          "web_search": "Web Search", "read_page": "Fetch", "browser_open": "Browser", "browser_act": "Browser",
+          "browser_snapshot": "Browser", "browser_devtools": "DevTools"}
 
 
 def call_title(name, args):
@@ -70,7 +72,14 @@ def call_title(name, args):
               "write_file": args.get("path"), "edit_file": args.get("path"),
               "run_command": short(args.get("command", ""), 100),
               "search_files": f'pattern: "{short(args.get("query", ""), 40)}"'
-                              + (f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else "")
+                              + (f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else ""),
+              "web_search": f'"{short(args.get("query", ""), 60)}"', "read_page": short(args.get("url", ""), 80),
+              "browser_open": short(args.get("url", ""), 80),
+              "browser_act": " ".join(str(args[k]) for k in ("action", "ref") if args.get(k))
+                             + (f' "{short(args["text"], 40)}"' if args.get("text") else ""),
+              "browser_snapshot": f'find: "{short(args["find"], 40)}"' if args.get("find") else "snapshot",
+              "browser_devtools": " ".join(filter(None, [str(args.get("panel", "")),
+                                  short(args.get("filter") or args.get("selector") or args.get("expression") or "", 50)])),
               }.get(name)
     if detail:
         title.append(f"({detail})")
@@ -135,6 +144,19 @@ def tool_result(name, args, result, ok, before=None, after=None):
                          *( [Text(f"{INDENT}… +{more} lines", style="dim")] if more > 0 else []))
         summary = f"Updated {args.get('path')} with {plural(added, 'addition')} and {plural(removed, 'removal')}"
         return Group(elbow(summary), diff)
+    if name == "web_search":
+        return elbow(f"Found {plural(len([l for l in result.splitlines() if l.startswith('URL: ')]), 'result')}")
+    if name == "read_page":
+        return elbow(f"Read {short(result.splitlines()[0] if result else 'the page', 70)} "
+                     f"({len(result) // 1000} K characters)")
+    if name.startswith("browser_"):
+        lines = result.splitlines()
+        if name == "browser_devtools":
+            return elbow("\n".join(lines[:3]) + (f"\n… +{len(lines) - 3} lines" if len(lines) > 3 else ""))
+        top = [l for l in lines[:4] if l and not l.startswith("URL: ")][:2]
+        warn = next((l for l in lines[:5] if l.startswith("DevTools: ")), "")
+        return elbow("\n".join(short(l, 100) for l in top + ([warn] if warn and warn not in top else [])),
+                     "yellow" if warn else "dim")
     if name == "run_command":
         body, _, status = result.rpartition("\n")
         if not _:

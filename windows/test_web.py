@@ -139,12 +139,14 @@ class PromptTest(unittest.TestCase):
         chat = dict(folder="", effort="low", messages=[dict(role="user", content="hi", files=[])])
         names = lambda body: [t["function"]["name"] for t in body.get("tools", [])]
         body = request_body(chat, DEFAULTS)
-        self.assertEqual(names(body), ["web_search", "read_page"])
+        web = ["web_search", "read_page", "browser_open", "browser_act", "browser_snapshot", "browser_devtools"]
+        self.assertEqual(names(body), web)
         self.assertIn("Today is ", body["messages"][0]["content"])
         self.assertNotIn("tools", request_body(chat, DEFAULTS | {"web": False}))
         self.assertNotIn("web_search", request_body(chat, DEFAULTS | {"web": False})["messages"][0]["content"])
         chat["folder"] = "C:/project"
-        self.assertEqual(names(request_body(chat, DEFAULTS))[-2:], ["web_search", "read_page"])
+        self.assertEqual(names(request_body(chat, DEFAULTS))[-6:], web)
+        self.assertIn("Tor", request_body(chat, DEFAULTS | {"tor": True})["messages"][0]["content"])
         self.assertIn("read_file", names(request_body(chat, DEFAULTS)))
 
     def test_xml_web_call(self):

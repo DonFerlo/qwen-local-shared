@@ -38,7 +38,7 @@ DEFAULTS = dict(prompt="You are a helpful, direct assistant running locally on t
                 "guessing. Follow format instructions exactly. For math, logic and counting, check your result "
                 "before answering. Use Markdown for formatting and fenced code blocks for code.",
                 effort="low", context=98304, threads=6, mtp=True, focus="Off", apps="",
-                focus_all=True, excluded="Code.exe\nCodex.exe\nTaskmgr.exe", auto_approve=False, web=True, auto_compact=True,
+                focus_all=True, excluded="Code.exe\nCodex.exe\nTaskmgr.exe", auto_approve=False, web=True, tor=False, auto_compact=True,
                 reserve=512, extra="", directory=str(MODELS))
 # Settings that change how llama-server starts; a change restarts the engine.
 ENGINE_KEYS = ("directory", "context", "threads", "mtp", "reserve", "extra")

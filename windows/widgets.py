@@ -352,7 +352,7 @@ class Settings(QDialog):
     def __init__(self, parent, values, tab=0):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(550, 455)
+        self.resize(550, 485)
         self.values = values.copy()
         layout = QVBoxLayout(self)
         tabs = QTabWidget()
@@ -374,6 +374,9 @@ class Settings(QDialog):
         self.web = QCheckBox("Search the web when a question needs it (queries go to Exa)")
         self.web.setChecked(values["web"])
         general.addRow(self.web)
+        self.tor = QCheckBox("Send the model's browser through Tor (hides your IP; slower, some sites block it)")
+        self.tor.setChecked(values.get("tor", False))
+        general.addRow(self.tor)
         self.compact = QCheckBox("Compact the conversation automatically when the context is nearly full")
         self.compact.setChecked(values["auto_compact"])
         general.addRow(self.compact)
@@ -470,7 +473,7 @@ class Settings(QDialog):
     def result_values(self):
         return dict(prompt=self.prompt.toPlainText(), effort=self.effort.currentData(), context=self.context.currentData(),
                     threads=self.threads.value(), mtp=self.mtp.isChecked(), reserve=self.reserve.value(),
-                    auto_approve=self.approve.isChecked(), web=self.web.isChecked(),
+                    auto_approve=self.approve.isChecked(), web=self.web.isChecked(), tor=self.tor.isChecked(),
                     auto_compact=self.compact.isChecked(), focus=self.mode.currentText(), apps=self.apps.toPlainText(),
                     focus_all=bool(self.scope.currentIndex()), excluded=self.excluded.toPlainText(),
                     extra=self.extra.text(), directory=self.directory.text())
