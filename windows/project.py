@@ -120,13 +120,17 @@ def run_tool(folder, name, args):
         if not query:
             raise ValueError("Supply a search string.")
         lines = []
-        for path in entries(target, 100):
+        for path in [target] if target.is_file() else entries(target, 100):
             try:
                 if not path.is_file() or path.stat().st_size > 2_000_000:
                     continue
                 for n, line in enumerate(decode(path.read_bytes()).splitlines(), 1):
-                    if query in line.casefold():
-                        lines.append(f"{path.relative_to(root)}:{n}: {line[:400]}")
+                    at = line.casefold().find(query)
+                    if at >= 0:
+                        if len(line) > 400:     # a long line (minified code, one-line JSON): show around the match
+                            start = max(0, at - 150)
+                            line = ("…" if start else "") + line[start:start + 400] + "…"
+                        lines.append(f"{path.relative_to(root)}:{n}: {line}")
                         if len(lines) >= 100:
                             return "\n".join(lines)
             except (OSError, ValueError):

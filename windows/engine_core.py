@@ -62,6 +62,49 @@ def sized(value):
     return len(IMAGE_DATA.sub("", text)) + IMAGE_CHARS * len(IMAGE_DATA.findall(text))
 
 
+# Pieces Qwen's tokenizer gives at least one token each: a digit, a run of ASCII letters (about 4 letters a
+# token), any other letter or symbol, and a line break or indentation. A single space joins the next word.
+TOKEN_PIECES = re.compile(r"[A-Za-z]+|\d|\s*\n\s*|\s{2,}|\S")
+
+
+def count_tokens(value):
+    """A cautious token count for text, or for messages as JSON (images as IMAGE_CHARS each). Dense JSON is about
+    1.5 characters a token and prose about 4, so a flat characters-per-token rule badly undercounts JSON."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    images = len(IMAGE_DATA.findall(text))
+    if images:
+        text = IMAGE_DATA.sub("", text)
+    tokens = 0
+    for piece in TOKEN_PIECES.findall(text):
+        tokens += (len(piece) + 3) // 4 if piece[0].isascii() and piece[0].isalpha() else 1
+    return tokens + images * IMAGE_CHARS // 3
+
+
+def fit_tokens(text, limit, hint=""):
+    """text cut to about limit tokens: most of its start and some of its end, with a note of what was left out."""
+    if count_tokens(text) <= limit:
+        return text
+    lo, hi = 0, len(text)               # the longest start that fits in three quarters of the limit
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if count_tokens(text[:mid]) <= limit * 3 // 4:
+            lo = mid
+        else:
+            hi = mid - 1
+    head = lo
+    lo, hi = 0, len(text) - head        # then the longest end that fits in the rest
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if count_tokens(text[len(text) - mid:]) <= limit // 4:
+            lo = mid
+        else:
+            hi = mid - 1
+    tail = lo
+    left = len(text) - head - tail
+    note = f"\n[… {left:,} characters left out: too long for the context."
+    return text[:head] + note + (f" {hint}" if hint else "") + "]\n" + text[len(text) - tail:]
+
+
 def with_images(text, images):
     """Message content: plain text, or text followed by image parts when there are images (data URLs)."""
     if not images:

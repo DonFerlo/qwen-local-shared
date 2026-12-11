@@ -11,8 +11,9 @@ from pathlib import Path
 os.environ.setdefault("QWEN_LOCAL_DATA", tempfile.mkdtemp())
 import agent
 from agent import STEER_NOTE, Agent, Interrupted, UI, run_command
-from engine_core import DEFAULTS
+from engine_core import DEFAULTS, count_tokens, fit_tokens
 from permissions import Permissions
+from project import run_tool
 
 
 def answer(text="", calls=(), prompt_tokens=100):
@@ -41,6 +42,11 @@ class FakeServer:
             def do_POST(self):
                 server.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 events = server.script.pop(0)
+                if isinstance(events, str):      # an error reply, like llama-server's context overflow
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(events.encode())
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -292,6 +298,121 @@ class SteerTest(AgentTest):
         bot.compact()
         self.assertEqual(bot.summary, "Summary.")
         self.assertEqual(bot.inbox, ["later"])
+
+
+class ContextTest(AgentTest):
+    """Long tool output and a full context: nothing may send a request bigger than the context."""
+    OVERFLOW = ('{"error":{"code":400,"message":"request (126692 tokens) exceeds the available context size '
+                '(98304 tokens), try increasing it","type":"exceed_context_size_error"}}')
+
+    def run_big(self, output, script, prompt_tokens=100, **settings):
+        command = ("run_command", {"command": "dump"})
+        bot = self.make([answer(calls=[command], prompt_tokens=prompt_tokens), *script], answers=["yes"], **settings)
+        with unittest.mock.patch.object(agent, "run_command", return_value=output + "\n[exit code 0]"):
+            bot.turn("Find seed 4242 in the dump")
+        return bot
+
+    def test_token_count_is_cautious_for_dense_json(self):
+        self.assertGreaterEqual(count_tokens(json.dumps({"seeds": list(range(100000, 120000))})), 120000)
+        self.assertLess(count_tokens("The quick brown fox jumps over the lazy dog. " * 100), 1500)
+
+    def test_fit_and_split_keep_within_their_limits(self):
+        text = "\n".join(json.dumps({"seed": i, "hash": f"{i * 7919:x}"}) for i in range(5000))
+        cut = fit_tokens(text, 2000, "hint")
+        self.assertLessEqual(count_tokens(cut), 2100)
+        self.assertTrue(cut.startswith(text[:100]) and cut.endswith(text[-100:]) and "hint" in cut)
+        parts = agent.split_tokens(text, 3)
+        self.assertEqual("".join(parts), text)
+        self.assertEqual(len(parts), 3)
+        sizes = [count_tokens(p) for p in parts]
+        self.assertLess(max(sizes) - min(sizes), max(sizes) // 5)
+
+    def test_long_output_is_saved_and_summarized_in_parts(self):
+        dump = "\n".join(json.dumps({"seed": i, "crash": round(i * 1.37, 2)}) for i in range(3000))
+        parts = -(-count_tokens(dump + "\n[exit code 0]") // agent.DIGEST_PART)
+        self.assertGreaterEqual(parts, 2)
+        notes = [answer("Seeds 0-1499; seed 4242 crashed at 5810.54.")] + [answer("More seeds.")] * (parts - 1)
+        bot = self.run_big(dump, [*notes, answer("Seed 4242 crashed at 5810.54.")])
+        reply = bot.messages[2]["content"]
+        self.assertIn("seed 4242 crashed at 5810.54", reply)
+        self.assertLess(count_tokens(reply), 1000)
+        saved = next((self.folder / ".qwen-local" / "outputs").glob("*-run_command.txt"))
+        self.assertEqual(saved.read_text(encoding="utf-8"), dump + "\n[exit code 0]")
+        self.assertIn(saved.relative_to(self.folder).as_posix(), reply)
+        self.assertEqual((self.folder / ".qwen-local" / ".gitignore").read_text(), "*\n")
+        rel = saved.relative_to(self.folder).as_posix()        # the model can search the one file for details
+        self.assertIn(f'{Path(rel)}:2425: {{"seed": 2424', run_tool(self.folder, "search_files",
+                                                               {"path": rel, "query": '"seed": 2424,'}))
+        side = self.server.bodies[1:1 + parts]
+        self.assertTrue(all("tools" not in b and "long tool output" in b["messages"][0]["content"] for b in side))
+        self.assertIn("Find seed 4242", side[0]["messages"][1]["content"])   # it summarizes for the task
+        self.assertIn(f"part 2 of {parts}", side[1]["messages"][1]["content"])
+        self.assertTrue(all(count_tokens(b["messages"]) < DEFAULTS["context"] - 4000 for b in side))
+        self.assertTrue(any(x[0] == "notice" and f"summarizing it in {parts} parts" in x[1] for x in self.ui.log))
+
+    def test_a_half_full_conversation_is_compacted_before_summarizing(self):
+        dump = "7" * 20000
+        bot = self.run_big(dump, [answer("## Notes\nuser wants seed 4242"), answer("Digits only."),
+                                  answer("Done.")], prompt_tokens=60000)
+        self.assertEqual(self.server.bodies[1]["messages"][-1]["content"], agent.COMPACT_PROMPT)
+        self.assertIn("seed 4242", bot.summary)
+        self.assertEqual([m["role"] for m in bot.messages], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(bot.messages[0]["content"], agent.CONTINUE)
+        self.assertEqual(bot.messages[1]["tool_calls"][0]["id"], bot.messages[2]["tool_call_id"])
+        self.assertIn("user wants seed 4242", self.server.bodies[3]["messages"][0]["content"])
+
+    def test_one_line_json_is_saved_readable_and_long_lines_are_searchable(self):
+        bot = self.make([])
+        flat = json.dumps(json.dumps([{"seed": i, "hash": f"{i * 7919:08x}"} for i in range(3000)]))
+        rel = bot.save_output("browser_devtools", flat)
+        self.assertGreater(len((self.folder / rel).read_text(encoding="utf-8").splitlines()), 3000)
+        (self.folder / "min.js").write_text("x=1;" * 5000 + "needle()" + ";y=2" * 5000)
+        hit = run_tool(self.folder, "search_files", {"path": "min.js", "query": "needle"})
+        self.assertIn("needle()", hit)
+        self.assertLess(len(hit), 500)
+
+    def test_long_file_reads_are_cut_not_summarized(self):
+        (self.folder / "big.json").write_text("\n".join(str(i) * 3 for i in range(10000)))
+        bot = self.make([answer(calls=[("read_file", {"path": "big.json"})]), answer("OK.")])
+        bot.turn("Read it")
+        self.assertLessEqual(count_tokens(bot.messages[2]["content"]), agent.DIGEST_AT + 100)
+        self.assertIn("start_line", bot.messages[2]["content"])
+        self.assertEqual(len(self.server.bodies), 2)
+
+    def test_size_is_checked_before_every_request(self):
+        dump = "word " * 7000             # under the summarizing size, but it tips a nearly full context over
+        bot = self.run_big(dump, [answer("## Notes\nsummary"), answer("Done.")], prompt_tokens=75000)
+        self.assertNotIn("tools", self.server.bodies[1])
+        self.assertEqual(self.server.bodies[1]["messages"][-1]["content"], agent.COMPACT_PROMPT)
+        self.assertEqual(bot.messages[0]["content"], agent.CONTINUE)
+
+    def test_compaction_fits_however_big_the_conversation(self):
+        bot = self.make([answer("Summary.")], context=16384)
+        huge = "\n".join(str(i) for i in range(60000))
+        bot.messages = [{"role": "user", "content": "go"},
+                        {"role": "assistant", "content": "", "tool_calls": [{"id": "c0", "type": "function",
+                         "function": {"name": "write_file", "arguments": json.dumps({"path": "x", "content": huge})}}]},
+                        {"role": "tool", "tool_call_id": "c0", "name": "write_file", "content": huge},
+                        {"role": "user", "content": "and then?"}]
+        bot.compact()
+        sent = self.server.bodies[0]
+        self.assertLessEqual(count_tokens(sent["messages"]), 16384 - agent.COMPACT_REPLY)
+        json.loads(sent["messages"][2]["tool_calls"][0]["function"]["arguments"])   # still valid JSON
+        self.assertEqual(bot.summary, "Summary.")
+
+    def test_an_overflow_error_compacts_and_retries_once(self):
+        bot = self.make([answer(calls=[("list_directory", {"path": "."})]), self.OVERFLOW, answer("## Notes"),
+                         answer("Done.")])
+        self.assertEqual(bot.turn("List it"), "Done.")
+        self.assertEqual(self.server.bodies[2]["messages"][-1]["content"], agent.COMPACT_PROMPT)
+        self.assertTrue(any(x[0] == "notice" and "too big" in x[1] for x in self.ui.log))
+
+    def test_an_old_session_is_estimated_in_full(self):
+        bot = self.make([answer("## Notes"), answer("Hi.")])
+        bot.restore({"messages": [{"role": "user", "content": "dump"},
+                                  {"role": "assistant", "content": "7" * 90000}], "context_tokens": 50000})
+        bot.turn("next")                 # the saved 50,000 tokens did not count the dump: it is estimated anew
+        self.assertEqual(self.server.bodies[0]["messages"][-1]["content"], agent.COMPACT_PROMPT)
 
 
 class CommandTest(unittest.TestCase):

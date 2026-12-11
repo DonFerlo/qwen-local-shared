@@ -23,6 +23,7 @@ from images import image_data
 from project import attachment, run_tool
 from web_access import NAMES as WEB_TOOLS, read_links, run_web_tool, supplied_links
 from browser import NAMES as BROWSER_TOOLS, run_browser_tool
+from engine_core import fit_tokens
 from urllib.parse import urlsplit
 
 from widgets import (THEME, Composer, Disclosure, Markdown, Settings, Spinner, button, glyph, glyph_label, icon,
@@ -1109,7 +1110,9 @@ class Window(QMainWindow):
                     output = run_tool(folder, fn["name"], args)
             except Exception as exc:
                 output = "Error: " + str(exc)
-            self.tool_done.emit(epoch, output[:40000])
+            # Counted in tokens, not characters: dense JSON is about one character a token.
+            self.tool_done.emit(epoch, fit_tokens(output[:400000], max(2000, self.settings["context"] // 8),
+                                                  "Ask for less: a filter, a narrower selector or expression."))
         threading.Thread(target=task, daemon=True).start()
 
     def tool_phase(self, epoch, text):
