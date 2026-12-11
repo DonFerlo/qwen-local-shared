@@ -224,6 +224,13 @@ class AgentTest(unittest.TestCase):
             bot.turn("long")
         self.assertEqual(bot.messages[-1]["role"], "user")
 
+    def test_searching_for_a_file_path_explains_read_file(self):
+        bot = self.make([answer(calls=[("search_files", {"query": "a.txt"})]),
+                         answer(calls=[("search_files", {"query": "hello"})]), answer("Found it.")])
+        bot.turn("Find hello")
+        self.assertIn("is a file path", bot.messages[2]["content"])
+        self.assertIn("a.txt:1: hello", bot.messages[4]["content"])  # ordinary text searches still work
+
     def test_state_round_trip(self):
         bot = self.make([answer("Hi.")])
         bot.turn("hello")

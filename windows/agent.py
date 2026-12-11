@@ -35,7 +35,7 @@ TOOLS = [*FILE_TOOLS, RUN_COMMAND, TODO_WRITE]
 PLAN_TOOLS = [t for t in FILE_TOOLS if t["function"]["name"] in ("list_directory", "read_file", "search_files")]
 PLAN_TOOLS += [TODO_WRITE, EXIT_PLAN]
 NAMES = {t["function"]["name"] for t in [*TOOLS, EXIT_PLAN]}
-MAX_STEPS = 40
+MAX_STEPS = 60
 MAX_REPEATS = 4
 COMPACT_AT = .8
 HEAD, TAIL = 4000, 12000
@@ -402,6 +402,11 @@ class Agent:
             return self.exit_plan(str(args.get("plan", ""))), False
         if name == "todo_write":
             return self.write_todos(args.get("todos")), False
+        if name == "search_files":
+            hint = self.search_hint(str(args.get("query", "")))
+            if hint:
+                self.ui.tool_finished(name, args, hint, False)
+                return hint, False
         decision = self.permissions.decide(name, args)
         if decision == "deny":
             self.ui.tool_finished(name, args, "plan mode", False)
@@ -436,6 +441,25 @@ class Agent:
             result, ok = f"Error: {exc}", False
         self.ui.tool_finished(name, args, result, ok)
         return result, False
+
+    def search_hint(self, query):
+        """The model sometimes searches for a file path as if it were text; say how to do what it meant."""
+        q = query.strip().strip("\"'")
+        if not q or not any(sep in q for sep in "/\\") and "." not in q:
+            return None
+        try:
+            target = (self.folder / q).resolve()
+            if not target.is_relative_to(self.folder):
+                return None
+            if target.is_file():
+                return (f"'{q}' is a file path, and search_files looks for text inside files. Use read_file to see "
+                        f"it, or search_files with path='{q}' and the text you are looking for as query.")
+            if target.is_dir() and any(sep in q for sep in "/\\"):
+                return (f"'{q}' is a folder. Use list_directory to see it, or search_files with path='{q}' and "
+                        "the text you are looking for as query.")
+        except (OSError, ValueError):
+            pass
+        return None
 
     def write_todos(self, todos):
         if not isinstance(todos, list) or not all(isinstance(t, dict) and t.get("content") for t in todos):
