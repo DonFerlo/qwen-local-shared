@@ -110,7 +110,15 @@ class Spinner:
                 line.append(detail or "", style=detail_style)
             elif n == 3:
                 line.append(stats, style=render.DIM)
-                line.append("  esc to stop", style=render.FAINT)
+                line.append("  esc to stop · type to add to the task", style=render.FAINT)
+            lines.append(line)
+        typed = self.ui.watch.typed if self.ui.watch else ""
+        if typed:
+            line = Text("\n ")
+            line.append("❯ ", style=f"bold {render.ACCENT}")
+            line.append(typed[-(shutil.get_terminal_size().columns - 40):])
+            line.append("▌", style=render.ACCENT)
+            line.append("   enter adds it to the task", style=render.FAINT)
             lines.append(line)
         parts = []
         if self.ui.content:
@@ -367,6 +375,13 @@ def run(argv=None):
         return 1
     bot = Agent(folder, settings, state["port"], state["key"], ui, Permissions(folder, args.permission_mode))
     session_id = sessions.new_id()
+
+    def steer(text):
+        """Enter while the model works: show the message where it was sent and add it to the task."""
+        console.print(render.steered(text))
+        bot.steer(text)
+
+    watch.on_submit = steer
     console.print(render.welcome(folder, MODEL, EFFORT_NAMES[bot.effort], bot.instructions()[0]))
     if args.resume_last:
         found = sessions.listing(folder, 1)
@@ -395,7 +410,13 @@ def run(argv=None):
     interrupts, pending = 0, ""
     while True:
         try:
-            text = tui.prompt(session, default=watch.take()).strip()
+            if bot.inbox:     # sent just as the last task ended (or during a ! command): it is the next message
+                text = "\n\n".join(bot.inbox)
+                bot.inbox.clear()
+            else:
+                text = tui.prompt(session, default=watch.take()).strip()
+                if text:
+                    console.print(render.you(text))
             interrupts = 0
         except KeyboardInterrupt:
             interrupts += 1
@@ -407,7 +428,6 @@ def run(argv=None):
             return 0
         if not text:
             continue
-        console.print(render.you(text))
         if text.startswith("!"):
             pending += shell(text[1:].strip(), folder, ui, console)
             continue

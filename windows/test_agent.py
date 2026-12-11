@@ -10,7 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault("QWEN_LOCAL_DATA", tempfile.mkdtemp())
 import agent
-from agent import Agent, Interrupted, UI, run_command
+from agent import STEER_NOTE, Agent, Interrupted, UI, run_command
 from engine_core import DEFAULTS
 from permissions import Permissions
 
@@ -237,6 +237,61 @@ class AgentTest(unittest.TestCase):
         copy = self.make([])
         copy.restore(json.loads(json.dumps(bot.state())))
         self.assertEqual(copy.messages, bot.messages)
+
+
+class SteerTest(AgentTest):
+    """A message sent while the model works joins the task instead of waiting for it to finish."""
+
+    def test_a_message_while_writing_pauses_the_answer_and_is_read_next(self):
+        bot = self.make([answer("I will rewrite the whole project in Rust, starting with"), answer("OK, staying in Python.")])
+        sent = []
+
+        def tick():
+            if self.ui.text and not sent:       # once it has started writing
+                sent.append(True)
+                bot.steer("no, keep it in Python")
+        self.ui.tick = tick
+        self.assertEqual(bot.turn("Fix the bug"), "OK, staying in Python.")
+        roles = [m["role"] for m in bot.messages]
+        self.assertEqual(roles, ["user", "assistant", "user", "assistant"])
+        self.assertIn("[paused: the user added a message]", bot.messages[1]["content"])
+        self.assertTrue(bot.messages[1]["content"].startswith("I will"))
+        self.assertEqual(bot.messages[2]["content"], STEER_NOTE + "\nno, keep it in Python")
+        self.assertEqual(self.server.bodies[1]["messages"][-1]["content"], bot.messages[2]["content"])
+
+    def test_a_message_while_a_tool_runs_waits_for_the_tool(self):
+        bot = self.make([answer(calls=[("read_file", {"path": "a.txt"})]), answer("Done, with your hint.")])
+        finished = self.ui.tool_finished
+
+        def tool_finished(name, args, result, ok):
+            finished(name, args, result, ok)
+            bot.steer("the bug is in b.txt")      # not writing now: nothing is cut short
+        self.ui.tool_finished = tool_finished
+        self.assertEqual(bot.turn("Look into it"), "Done, with your hint.")
+        self.assertIn("1: hello", bot.messages[2]["content"])          # the tool's result arrived whole
+        self.assertEqual(bot.messages[3]["role"], "user")
+        self.assertIn("the bug is in b.txt", bot.messages[3]["content"])
+        self.assertEqual(len(self.server.bodies), 2)
+
+    def test_a_message_as_the_answer_ends_is_answered_too(self):
+        bot = self.make([answer("All done."), answer("Yes, I also checked b.txt.")])
+        done = []
+
+        def answer_done(content):
+            if not done:
+                done.append(content)
+                bot.inbox.append("did you check b.txt?")
+        self.ui.answer_done = answer_done
+        self.assertEqual(bot.turn("Do it"), "Yes, I also checked b.txt.")
+        self.assertEqual([m["role"] for m in bot.messages], ["user", "assistant", "user", "assistant"])
+
+    def test_compaction_is_not_cut_short(self):
+        bot = self.make([answer("Summary.")])
+        bot.messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+        self.ui.tick = lambda: bot.inbox or bot.steer("later")
+        bot.compact()
+        self.assertEqual(bot.summary, "Summary.")
+        self.assertEqual(bot.inbox, ["later"])
 
 
 class CommandTest(unittest.TestCase):

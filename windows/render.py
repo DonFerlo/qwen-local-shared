@@ -107,6 +107,15 @@ def you(text):
     return Group(Text(""), line, Text(""))
 
 
+def steered(text):
+    """A message sent while the model was working, echoed where it was sent."""
+    line = Text("❯ ", style=f"bold {ACCENT}")
+    line.append(text.strip(), style="bold")
+    note = Text().append(ELBOW, style=FAINT)
+    note.append("added to the current task", style=ACCENT2)
+    return Group(Text(""), line, note, Text(""))
+
+
 def elbow(text, style=DIM):
     """The └ line under a tool call; continuation lines are indented to match."""
     lines = text.splitlines() or [""]

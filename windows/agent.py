@@ -53,6 +53,13 @@ class Interrupted(Exception):
     """The user stopped the answer (Esc or Ctrl+C); the conversation was left in a valid state."""
 
 
+class Steered(Exception):
+    """The user sent a message while the model was writing: stop this answer so the next one can read it."""
+
+
+STEER_NOTE = "[The user added this while you were working. Take it into account and carry on with the task.]"
+
+
 class UI:
     """What the agent tells the interface. The CLI and the tests override these."""
     def delta(self, kind, text): pass                  # kind: "thought" or "content"
@@ -222,6 +229,28 @@ class Agent:
         self.todos = []
         self.context_tokens = 0
         self.totals = dict(prompt=0, completion=0, seconds=0.0, turns=0)
+        self.inbox = []          # messages the user sent while the model was working
+        self.streaming = False   # True while an answer is being written: a message then pauses it
+        self.paused = False
+
+    # --- steering ---------------------------------------------------------------------------------------------
+    def steer(self, text):
+        """Add a message to the task in progress. While the model is writing, its answer stops at once and the next
+        one reads the message; while a tool runs, the tool finishes first. Called from the UI's tick."""
+        text = text.strip()
+        if not text:
+            return
+        self.inbox.append(text)
+        if self.streaming:
+            raise Steered()
+
+    def deliver(self):
+        """Put waiting messages into the conversation, before the model's next answer."""
+        if not self.inbox:
+            return
+        text = STEER_NOTE + "\n" + "\n\n".join(self.inbox)
+        self.inbox.clear()
+        self.messages.append({"role": "user", "content": text})
 
     # --- state ------------------------------------------------------------------------------------------------
     def state(self):
@@ -289,6 +318,7 @@ class Agent:
         stream = ChatStream(self.port, self.key, body, self.ui.tick)
         content, calls, timings, usage = "", {}, None, None
         started = time.monotonic()
+        self.streaming = show
         try:
             for event in stream:
                 choice = next(iter(event.get("choices", [])), {})
@@ -312,6 +342,13 @@ class Agent:
         except KeyboardInterrupt:
             stream.cancel()
             raise Interrupted(content)
+        except Steered:
+            stream.cancel()
+            self.paused = True
+            self.totals["seconds"] += time.monotonic() - started
+            return content, []
+        finally:
+            self.streaming = False
         if usage:
             self.totals["prompt"] += (timings or {}).get("prompt_n", usage.get("prompt_tokens", 0))
             self.totals["completion"] += usage.get("completion_tokens", 0)
@@ -352,18 +389,28 @@ class Agent:
             if self.needs_compaction():
                 self.compact()
                 self.messages.append({"role": "user", "content": "Continue the task described in the summary."})
+            self.deliver()
             try:
                 content, calls = self.complete(self.body(self.messages))
             except Interrupted as stop:
                 if str(stop):
                     self.messages.append({"role": "assistant", "content": str(stop) + "\n\n[stopped by the user]"})
                 raise
+            if self.paused:                     # the user added a message: keep what was written, then read it
+                self.paused = False
+                if content.strip():
+                    self.messages.append({"role": "assistant", "content": content + "\n\n[paused: the user added a "
+                                                                                       "message]"})
+                    self.ui.answer_done(content.rstrip() + " …")
+                continue
             message = {"role": "assistant", "content": content}
             if calls:
                 message["tool_calls"] = calls
             self.messages.append(message)
             if not calls:
                 self.ui.answer_done(content)
+                if self.inbox:                  # it arrived as the answer finished: answer that too
+                    continue
                 return content
             if content:
                 self.ui.answer_done(content)

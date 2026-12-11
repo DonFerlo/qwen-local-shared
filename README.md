@@ -90,7 +90,10 @@ an `AGENTS.md`, `/resume` reopens an earlier session (`qwen-local -c` continues 
 `/stats`, `/todos`, `/clear`, `/compact` and `/exit`. Type `@` to attach a file or image, Alt+V to paste a screenshot, and `!` to run a command
 yourself. `qwen-local -p "question"` answers once and exits.
 
-Enter sends, Alt+Enter adds a line, and Esc or Ctrl+C stops an answer or a running command. The app and
+Enter sends, Alt+Enter adds a line, and Esc or Ctrl+C stops an answer or a running command. To steer it while it works,
+just type and press Enter: the message joins the task in progress instead of waiting for it to
+finish. If the model is writing, it pauses at once and reads it; a running command or page load finishes
+first. The app and
 `qwen-local` share one copy of the model, so both can be open at once; the model unloads about 10 seconds
 after the last one closes.
 

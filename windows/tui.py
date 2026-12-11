@@ -39,16 +39,23 @@ for name, char in (("TOP_LEFT", "╭"), ("TOP_RIGHT", "╮"), ("BOTTOM_LEFT", "�
 
 
 class EscWatch:
-    """Polled while the model works: Esc stops it like Ctrl+C. Other keys typed meanwhile are kept as type-ahead."""
+    """Polled while the model works: Esc stops it like Ctrl+C. Text typed meanwhile shows under the animation;
+    Enter sends it into the task in progress (on_submit). Unsent text becomes the start of the next message."""
 
     def __init__(self):
         self.typed = ""
+        self.on_submit = None
 
     def tick(self):
         while msvcrt.kbhit():
             key = msvcrt.getwch()
             if key == "\x1b":
                 raise KeyboardInterrupt
+            if key in ("\r", "\n"):
+                if self.typed.strip() and self.on_submit:
+                    text, self.typed = self.typed, ""
+                    self.on_submit(text)       # may raise Steered, to pause the answer being written
+                continue
             if key in ("\x00", "\xe0"):  # arrow and function keys arrive as two characters
                 msvcrt.getwch()
             elif key == "\x08":
