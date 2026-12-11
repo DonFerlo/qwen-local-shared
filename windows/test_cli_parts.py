@@ -124,6 +124,23 @@ class RenderTest(unittest.TestCase):
         for symbol in "⏺⏸✔⚠":           # (the render docstring names them, so it is left out)
             self.assertNotIn(symbol, drawn)
 
+    def test_animations(self):
+        import anim
+        import cli
+        self.assertEqual(len(set(anim.OCTANT.values())), 256 - 6)     # six patterns borrow a neighbour's character
+        self.assertEqual(anim.OCTANT[0b11111111], "█")
+        self.assertEqual(anim.OCTANT[0b00001111], "▀")
+        for scene in anim.SCENES:
+            for t in (0, .4, 1.3, 7.9):
+                rows = anim.icon(scene, t, "#000000", "#ffffff")
+                self.assertEqual([len(r) for r in rows], [anim.W] * anim.H, scene)
+                self.assertTrue(any(ch != " " for r in rows for ch, _ in r), scene)
+        self.assertEqual(cli.activity("web_search", {"query": "rust"}), ("web", "Searching the web", "“rust”"))
+        self.assertEqual(cli.activity("browser_act", {"action": "click", "ref": "e4"}),
+                         ("browser", "Controlling the browser", "Clicking e4"))
+        self.assertEqual(cli.activity("browser_devtools", {"panel": "console"})[1], "Inspecting DevTools")
+        self.assertIsNone(cli.activity("read_file", {"path": "a.py"}))
+
     def test_logo_is_two_rows(self):
         self.assertEqual(len(render.logo().plain.split("\n")), 2)
 

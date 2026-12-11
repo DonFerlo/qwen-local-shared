@@ -3,7 +3,6 @@
 Usage: qwen-local [folder] [-c] [-p PROMPT] [--permission-mode MODE]
 """
 import argparse
-import random
 import re
 import shutil
 import sys
@@ -19,6 +18,7 @@ from rich.live import Live
 from rich.text import Text
 
 import engine_core
+import anim
 import render
 from images import IMAGE_EXTS, clipboard_image, image_data
 import sessions
@@ -38,42 +38,87 @@ COMMANDS = [("/help", "show commands and keys"), ("/clear", "start a new convers
             ("/resume", "continue an earlier session"), ("/model", "model and engine status"),
             ("/stats", "tokens, time and speed of this session"), ("/todos", "show the task checklist"),
             ("/exit", "quit")]
-VERBS = ("Thinking", "Pondering", "Working", "Computing", "Reasoning", "Cooking", "Brewing", "Crunching",
-         "Mulling", "Tinkering", "Churning", "Considering")
 KEYS = [("enter", "send"), ("alt+enter", "new line"), ("shift+tab", "cycle modes: edits, plan, bypass"),
         ("esc", "stop an answer or command"), ("@path", "attach a file or image"), ("alt+v", "paste an image"),
         ("!cmd", "run a command yourself"), ("ctrl+c ×2", "quit")]
-SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def activity(name, args):
+    """(scene, label, detail) for the animation while a tool runs, or None for tools that finish at once."""
+    args = args or {}
+    short = render.short
+    if name == "web_search":
+        return "web", "Searching the web", f"“{short(args.get('query', ''), 70)}”"
+    if name == "read_page":
+        return "page", "Reading", short(str(args.get("url", "")).split("://")[-1], 80)
+    if name == "browser_open":
+        return "browser", "Controlling the browser", f"Opening {short(str(args.get('url', '')).split('://')[-1], 70)}"
+    if name == "browser_act":
+        action, ref, text = str(args.get("action", "")), args.get("ref") or "", str(args.get("text") or "")
+        detail = {"click": f"Clicking {ref}", "dblclick": f"Double-clicking {ref}",
+                  "type": f"Typing “{short(text, 40)}” into {ref}", "press": f"Pressing {text or 'Enter'}",
+                  "select": f"Choosing “{short(text, 40)}” in {ref}", "check": f"Ticking {ref}",
+                  "uncheck": f"Unticking {ref}", "hover": f"Hovering over {ref}",
+                  "scroll": f"Scrolling to {ref}" if ref else f"Scrolling {text or 'down'}", "back": "Going back",
+                  "forward": "Going forward", "reload": "Reloading the page",
+                  "wait": f"Waiting {text or 2}s"}.get(action, action)
+        return "browser", "Controlling the browser", detail
+    if name == "browser_snapshot":
+        return "browser", "Controlling the browser", (f"Looking for “{short(args['find'], 40)}”" if args.get("find")
+                                                      else "Reading the page")
+    if name == "browser_devtools":
+        what = " ".join(filter(None, [str(args.get("panel", "")), short(str(args.get("filter") or args.get("selector")
+                                      or args.get("expression") or ""), 50)]))
+        return "browser", "Inspecting DevTools", what
+    if name == "run_command":
+        return "terminal", "Running", short(args.get("command", ""), 90)
+    return None
 
 
 class Spinner:
-    """The '✻ Working… (12s · ↓ 340 tokens · esc to interrupt)' line, redrawn by rich.Live."""
+    """The live activity line: a small braille animation (a turning cube while thinking, a globe while searching,
+    a browser window with a cursor while controlling the browser...) next to a shimmering label, what it is doing,
+    and the time. Redrawn by rich.Live about 15 times a second."""
 
-    def __init__(self, ui, label=None):
-        self.ui, self.label = ui, label
-        self.verb = random.choice(VERBS)
+    def __init__(self, ui, scene="think", label=None, detail=None):
+        self.ui, self.scene, self.label, self.detail = ui, scene, label, detail
         self.started = time.monotonic()
-        self.frame = 0
 
     def __rich__(self):
-        self.frame += 1
-        line = Text(SPIN[self.frame % len(SPIN)] + " ", style=render.ACCENT)
-        label = self.label or ("Writing…" if self.ui.content else f"{self.verb}…")
-        line.append(label, style=f"bold {render.ACCENT2}")
-        detail = f"  {time.monotonic() - self.started:.0f}s"
-        if self.ui.tokens and not self.label:
-            detail += f" · {self.ui.tokens:,} tokens"
-        line.append(detail, style=render.DIM)
-        line.append("  esc to stop", style=render.FAINT)
+        t = time.monotonic() - self.started
+        icon = anim.icon(self.scene, t, "#25223a", "#d4ccff")
+        label = self.label or ("Writing" if self.ui.content else "Thinking")
+        detail = self.detail
+        detail_style = render.DIM
+        if detail is None and self.ui.thought and not self.ui.content:
+            detail, detail_style = render.short(self.ui.thought.strip().splitlines()[-1], 90), f"italic {render.FAINT}"
+        stats = f"{t:.0f}s"
+        if self.ui.tokens and self.scene == "think":
+            stats += f" · {self.ui.tokens:,} tokens"
+        lines = []
+        for n, row in enumerate(icon):
+            line = Text(" ")
+            for ch, colour in row:
+                line.append(ch, style=colour)
+            line.append("  ")
+            if n == 0:
+                pass
+            elif n == 1:
+                for ch, colour in anim.shimmer(label, t, render.ACCENT, "#ffffff"):
+                    line.append(ch, style=f"bold {colour}")
+            elif n == 2:
+                line.append(detail or "", style=detail_style)
+            elif n == 3:
+                line.append(stats, style=render.DIM)
+                line.append("  esc to stop", style=render.FAINT)
+            lines.append(line)
         parts = []
         if self.ui.content:
-            rows = max(3, shutil.get_terminal_size().lines - 6)
+            rows = max(3, shutil.get_terminal_size().lines - 8)
             parts.append(render.bulleted(Text("\n".join(self.ui.content.splitlines()[-rows:])), render.ACCENT,
                                          render.ANSWER))
-        elif self.ui.thought and not self.label:
-            parts.append(Text("  " + render.short(self.ui.thought.strip().splitlines()[-1], 110),
-                              style=f"italic {render.FAINT}"))
-        return Group(*parts, line)
+            parts.append(Text(""))
+        return Group(*parts, *lines)
 
 
 class Terminal(UI):
@@ -89,10 +134,12 @@ class Terminal(UI):
         self.context_tokens = 0
 
     # live spinner ---------------------------------------------------------------------------------------------
-    def spin(self, label=None):
-        self.spin_label = label
+    def spin(self, scene="think", label=None, detail=None):
+        """Show the activity animation. A label is only given for tools and commands; thinking has none."""
+        self.activity = (scene, label, detail)
         if self.live is None:
-            self.live = Live(Spinner(self, label), console=self.console, transient=True, refresh_per_second=12)
+            self.spinner = Spinner(self, scene, label, detail)
+            self.live = Live(self.spinner, console=self.console, transient=True, refresh_per_second=15)
             self.live.start()
 
     def stop_live(self):
@@ -157,12 +204,11 @@ class Terminal(UI):
         self.end_thought()
         if name in ("edit_file", "write_file"):
             self.before[id(args)] = self.read_before(args)
+        doing = activity(name, args)
         if name == "run_command":
             self.console.print(render.bulleted(render.call_title(name, args), render.ACCENT))
-            self.spin("Running…")
-        elif name.startswith("browser_") or name in ("web_search", "read_page"):
-            self.spin("Browsing…" if name.startswith("browser_") else "Searching…" if name == "web_search"
-                      else "Reading…")
+        if doing:
+            self.spin(*doing)
 
     def tool_finished(self, name, args, result, ok):
         self.stop_live()
@@ -219,11 +265,12 @@ class Terminal(UI):
                                 style=render.MODE_STYLE.get(mode, render.DIM)))
 
     def notice(self, text):
-        self.flush()
         warning = text.startswith(("Stopped", "Error"))
+        if not warning and self.live is not None:
+            self.spinner.detail = text.rstrip("…. ")      # e.g. "Connecting to the Tor network" under the animation
+            return
+        self.flush()
         self.console.print(Text(("  ▲ " if warning else "  · ") + text, style=render.WARN if warning else render.DIM))
-        if not warning:
-            self.spin(getattr(self, "spin_label", None))
 
     def stats(self, timings, context_tokens, usage):
         self.rate = timings.get("predicted_per_second") or self.rate
@@ -407,7 +454,7 @@ def shell(command_text, folder, ui, console):
     if not command_text:
         return ""
     console.print(render.bulleted(render.call_title("run_command", {"command": command_text}), render.ACCENT))
-    ui.spin("Running…")
+    ui.spin("terminal", "Running", render.short(command_text, 90))
     try:
         result = run_command(folder, command_text, 600, ui.watch.tick)
     except KeyboardInterrupt:
@@ -461,7 +508,7 @@ def command(text, bot, ui, folder, console, settings, session_id):
         return ("resume", sessions.new_id())
     elif name == "/compact":
         try:
-            ui.spin("Compacting…")
+            ui.spin("think", "Compacting", "Summarizing the conversation to free context")
             done = bot.compact()
             ui.stop_live()
             ui.context_tokens = bot.context_tokens
